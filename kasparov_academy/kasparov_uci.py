@@ -109,7 +109,7 @@ class Searcher:
         self.started = time.monotonic()
         self.nodes = 0
         self.seldepth = 0
-        self.tt = {}
+        self.tt = self.engine.tt
         self.policy_cache = {}
         self.killers = {}
         self.history = {}
@@ -126,11 +126,14 @@ class Searcher:
         score = 0
         for sq, piece in board.piece_map().items():
             sign = 1 if piece.color == chess.WHITE else -1
-            value = self.VALUES[piece.piece_type]
+            value = self.VALUES[piece.piece_type] if self.engine.use_material else 0
             file_, rank = chess.square_file(sq), chess.square_rank(sq)
             rr = rank if piece.color == chess.WHITE else 7-rank
             center = max(0, 7-(abs(file_-3.5)+abs(rank-3.5)))
             positional = 0
+            if not self.engine.use_positional:
+                score += sign * value
+                continue
             if piece.piece_type == chess.PAWN:
                 positional = rr*7 + (8 if file_ in (3,4) else 0)
             elif piece.piece_type in (chess.KNIGHT, chess.BISHOP):
@@ -141,8 +144,33 @@ class Searcher:
                 positional = int(center*5)
             score += sign*(value+positional)
         for color, sign in ((chess.WHITE,1),(chess.BLACK,-1)):
-            if len(board.pieces(chess.BISHOP,color)) >= 2:
+            if self.engine.use_positional and len(board.pieces(chess.BISHOP,color)) >= 2:
                 score += sign*28
+        if self.engine.use_pawn_structure:
+            for color, sign in ((chess.WHITE,1),(chess.BLACK,-1)):
+                pawns=board.pieces(chess.PAWN,color)
+                files=[chess.square_file(sq) for sq in pawns]
+                for file_no in range(8):
+                    count=files.count(file_no)
+                    if count>1: score -= sign*(count-1)*self.engine.pawn_structure_weight
+                for sq in pawns:
+                    file_no=chess.square_file(sq)
+                    if not any(abs(file_no-other)<=1 for other in files if other!=file_no):
+                        score -= sign*self.engine.pawn_structure_weight
+                    if board.is_passed_pawn(sq):
+                        advance=chess.square_rank(sq) if color==chess.WHITE else 7-chess.square_rank(sq)
+                        score += sign*advance*self.engine.pawn_structure_weight//2
+        if self.engine.use_king_safety:
+            for color, sign in ((chess.WHITE,1),(chess.BLACK,-1)):
+                king=board.king(color)
+                if king is not None:
+                    attackers=len(board.attackers(not color,king))
+                    score -= sign*attackers*self.engine.king_safety_weight
+        if self.engine.use_mobility:
+            other=board.copy(stack=False)
+            other.turn=not board.turn
+            mobility=len(board.legal_moves)-len(other.legal_moves)
+            score += (mobility if board.turn==chess.WHITE else -mobility)*self.engine.mobility_weight
         return score if board.turn == chess.WHITE else -score
 
     def terminal(self, board, ply):
@@ -161,8 +189,10 @@ class Searcher:
             with torch.inference_mode():
                 logits=model(board_to_tensor(board.fen()).unsqueeze(0))[0]
                 scores={move_index(m):float(logits[move_index(m)].item()) for m in board.legal_moves}
-            if len(self.policy_cache)>1024: self.policy_cache.clear()
-            self.policy_cache[key]=scores
+            limit=self.engine.policy_cache_size
+            if limit > 0:
+                if len(self.policy_cache)>=limit: self.policy_cache.clear()
+                self.policy_cache[key]=scores
             return scores
         except Exception:
             return {}
@@ -300,6 +330,16 @@ class UCIEngine:
         self.active_fallback = "0000"
         self.closed = False
         self.hash_mb = 64
+        self.tt = {}
+        self.policy_cache_size = 1024
+        self.use_material = True
+        self.use_positional = True
+        self.use_mobility = False
+        self.use_king_safety = False
+        self.use_pawn_structure = True
+        self.mobility_weight = 2
+        self.king_safety_weight = 12
+        self.pawn_structure_weight = 10
         self.search_depth = 8
         self.qdepth = 6
         self.use_neural_policy = True
@@ -466,6 +506,46 @@ class UCIEngine:
                 n=int(value)
                 if not 0<=n<=16: raise ValueError
                 self.qdepth=n
+            elif name=="use material evaluation":
+                if value.lower() not in ("true","false"): raise ValueError
+                self.use_material=value.lower()=="true"
+            elif name=="use positional evaluation":
+                if value.lower() not in ("true","false"): raise ValueError
+                self.use_positional=value.lower()=="true"
+            elif name=="use mobility evaluation":
+                if value.lower() not in ("true","false"): raise ValueError
+                self.use_mobility=value.lower()=="true"
+            elif name=="use king safety evaluation":
+                if value.lower() not in ("true","false"): raise ValueError
+                self.use_king_safety=value.lower()=="true"
+            elif name=="use pawn structure evaluation":
+                if value.lower() not in ("true","false"): raise ValueError
+                self.use_pawn_structure=value.lower()=="true"
+            elif name=="mobility weight":
+                n=int(value)
+                if not 0<=n<=20: raise ValueError
+                self.mobility_weight=n
+            elif name=="king safety weight":
+                n=int(value)
+                if not 0<=n<=100: raise ValueError
+                self.king_safety_weight=n
+            elif name=="pawn structure weight":
+                n=int(value)
+                if not 0<=n<=50: raise ValueError
+                self.pawn_structure_weight=n
+            elif name=="policy cache size":
+                n=int(value)
+                if not 0<=n<=100000: raise ValueError
+                self.policy_cache_size=n
+            elif name=="weightsfile":
+                new_path=Path(value.strip('"')).expanduser().resolve()
+                if not new_path.is_file(): raise ValueError
+                self.weights=new_path
+                self.model=None
+                self.epoch="?"
+                self.accuracy="?"
+            elif name=="clear hash":
+                self.tt.clear()
             elif name=="multi pv":
                 n=int(value)
                 if not 1<=n<=20: raise ValueError
@@ -509,6 +589,17 @@ class UCIEngine:
             self.out("option name Search Depth type spin default 8 min 1 max 64")
             self.out("option name Quiescence Depth type spin default 6 min 0 max 16")
             self.out("option name Use Neural Policy type check default true")
+            self.out("option name WeightsFile type string default")
+            self.out("option name Policy Cache Size type spin default 1024 min 0 max 100000")
+            self.out("option name Clear Hash type button")
+            self.out("option name Use Material Evaluation type check default true")
+            self.out("option name Use Positional Evaluation type check default true")
+            self.out("option name Use Mobility Evaluation type check default false")
+            self.out("option name Use King Safety Evaluation type check default false")
+            self.out("option name Use Pawn Structure Evaluation type check default true")
+            self.out("option name Mobility Weight type spin default 2 min 0 max 20")
+            self.out("option name King Safety Weight type spin default 12 min 0 max 100")
+            self.out("option name Pawn Structure Weight type spin default 10 min 0 max 50")
             self.out("option name MultiPV type spin default 1 min 1 max 20")
             self.out("option name Move Overhead type spin default 150 min 0 max 5000")
             self.out("option name Draw Score type spin default 0 min -500 max 500")
@@ -520,6 +611,7 @@ class UCIEngine:
             self.set_option(tokens)
         elif command == "ucinewgame":
             self.cancel_search()
+            self.tt.clear()
             with self.lock:
                 self.board = chess.Board()
         elif command == "position":
