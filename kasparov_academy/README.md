@@ -216,45 +216,102 @@ Depois de preparar o dataset e treinar, execute `evaluate_policy.bat`. O script 
 Os novos experimentos agora aplicam uma máscara de legalidade antes da CrossEntropyLoss: logits de movimentos ilegais são excluídos da distribuição de cada posição. A acurácia registrada nos novos treinos passa a ser calculada entre os lances legais. Checkpoints anteriores continuam carregáveis, pois a arquitetura e os nomes dos parâmetros não mudaram; para obter o benefício da nova função de perda, inicie um novo experimento.
 
 
-## WMK Kasparov Academy Search — busca real (branch experimental)
+## WMK Kasparov Academy Search — UCI profissional experimental
 
-A evolução feature/kasparov-real-search-uci substitui a seleção de um único lance pela busca:
-- Iterative Deepening (profundidade 1 até o limite configurado).
-- Negamax com poda Alpha-Beta.
-- Quiescence Search para estender sequências táticas de capturas.
-- Tabela de transposição limitada pela opção Hash.
-- Ordenação de lances: capturas/promoções e pontuação da CNN.
-- Avaliação heurística em centipawns: material, avanço de peões, centralização e par de bispos.
-- Limites UCI: go depth, go movetime, go nodes, relógios wtime/btime e go infinite; stop devolve o último resultado completo.
+A branch `feature/kasparov-uci-professional` preserva o checkpoint e o pipeline de treinamento existentes e evolui somente o adaptador UCI e a busca. Este motor pertence à Academia Kasparov; não é o LC0 e não carrega redes `.pb.gz`.
 
-### Opções UCI disponíveis
+### Recursos implementados nesta etapa
 
-| Opção | Padrão | Faixa |
-|---|---:|---:|
-| Threads | 2 | 1–16 |
-| Hash | 64 MB | 1–2048 MB |
-| Search Depth | 8 plies | 1–64 |
-| Quiescence Depth | 6 | 0–16 |
-| Use Neural Policy | true | true/false |
+- Iterative Deepening, Negamax e poda Alpha-Beta.
+- Principal Variation Search (PVS) para reduzir a largura de busca após o primeiro lance.
+- Quiescence Search para estender sequências táticas.
+- Tabela de transposição com limite aproximado derivado de Hash.
+- Ordenação por capturas, promoções, política neural, Killer Moves e History Heuristic.
+- MultiPV na raiz, com avaliação de variantes independentes.
+- Avaliação heurística de material, avanço de peões, centralização e par de bispos.
+- Suporte opcional a tablebases Syzygy de até 7 peças, quando os arquivos locais estão disponíveis.
+- Controle de profundidade, tempo, nós, relógios e interrupção por `stop`.
 
-Threads configura o número de threads internas do PyTorch. A busca Alpha-Beta desta versão ainda é single-thread; não significa que a árvore de busca usa múltiplas threads.
+### Opções UCI
 
-### Configuração inicial sugerida no Arena
+| Opção | Padrão | Faixa / formato | Efeito |
+|---|---:|---|---|
+| Threads | 2 | 1–16 | Threads internas do PyTorch para inferência; não paraleliza Alpha-Beta |
+| Hash | 64 MB | 1–2048 | Limite aproximado da tabela de transposição |
+| Search Depth | 8 | 1–64 plies | Limite padrão de profundidade |
+| Quiescence Depth | 6 | 0–16 | Extensão de busca tática |
+| Use Neural Policy | true | true/false | Usa a CNN para ordenar movimentos |
+| MultiPV | 1 | 1–20 | Número de variantes exibidas por profundidade |
+| Move Overhead | 150 ms | 0–5000 | Reserva de tempo subtraída do orçamento calculado pelos relógios |
+| Draw Score | 0 cp | -500 a 500 | Ajuste da avaliação de posições empatadas |
+| SyzygyPath | vazio | caminho local | Diretório dos arquivos Syzygy; vazio desativa tablebases |
 
-Comece com Threads=2, Hash=64, Search Depth=6 ou 8, Quiescence Depth=6 e Use Neural Policy=true. Depois compare com Use Neural Policy=false para descobrir se a ordenação neural está ajudando ou atrasando a busca no seu computador.
+**Importante sobre Threads:** a busca da árvore continua single-thread. O parâmetro altera somente o número de threads internas do PyTorch. Não configure um número alto esperando paralelizar a busca.
 
-### Limitações técnicas conhecidas
+**Importante sobre MultiPV:** cada variante da raiz é pesquisada separadamente para produzir pontuações comparáveis. Valores maiores aumentam significativamente o custo de busca. Comece com 1; use 2 ou 3 para análise.
 
-- O checkpoint kasparov_policy.pt permanece intacto e é carregado com a arquitetura original. Nenhum novo treinamento é exigido.
-- A CNN continua sendo somente uma Policy Head: sugere ordenação de lances, não avalia diretamente quem está melhor.
-- A avaliação das folhas é heurística e ainda não equivale à avaliação de um motor moderno.
-- A opção Hash controla o limite aproximado de entradas da tabela, não reserva uma região de memória binária idêntica à implementação de engines C++.
-- A busca é single-thread; Threads não paraleliza Alpha-Beta.
-- A codificação original da rede não distingue as quatro promoções; a busca legal continua considerando os movimentos legais, mas a pontuação neural de promoções com mesma origem/destino coincide.
-- Esta versão precisa ser validada em partidas e torneios. Depth maior aumenta o trabalho de busca, mas não garante por si só uma força específica nem Elo conhecido.
+**Importante sobre Syzygy:** o suporte depende dos arquivos de tablebase instalados localmente e do pacote `python-chess`. Posições sem cobertura disponível continuam usando a avaliação normal. Não há download automático.
 
-### Teste manual UCI
+### Configuração inicial recomendada no Arena 3.5
 
-No terminal da pasta kasparov_academy, envie os comandos: uci; isready; setoption name Search Depth value 6; setoption name Hash value 64; setoption name Quiescence Depth value 6; position startpos; go depth 4.
+- Threads: 2
+- Hash: 64
+- Search Depth: 6
+- Quiescence Depth: 4 ou 6
+- Use Neural Policy: true
+- MultiPV: 1
+- Move Overhead: 150
+- Draw Score: 0
+- SyzygyPath: vazio, até configurar uma pasta real de tablebases
 
-A saída deve apresentar linhas info depth 1, info depth 2 etc., com score, nodes, nps, time e pv, finalizando com bestmove. Para parar uma busca longa, envie stop.
+Cadastre o executável como o Python do ambiente virtual, não como `kasparov_uci.py` diretamente:
+
+- **Programa:** `.venv\\Scripts\\python.exe`
+- **Parâmetros:** `-u kasparov_uci.py --weights models\\kasparov_policy.pt --threads 2`
+- **Diretório de trabalho:** pasta `kasparov_academy`
+- **Protocolo:** UCI
+
+O checkpoint `models/kasparov_policy.pt` continua no formato original `KasparovPolicyCNN-18x8x8`. Nenhum treinamento é necessário para usar a busca.
+
+### Teste real com o checkpoint no Windows
+
+Com o ambiente virtual instalado e o checkpoint existente, abra PowerShell na pasta `kasparov_academy` e execute:
+
+```powershell
+.\\.venv\\Scripts\\python.exe -m py_compile .\\kasparov_uci.py .\\test_kasparov_uci.py
+.\\.venv\\Scripts\\python.exe .\\test_kasparov_uci.py
+```
+
+O teste inicia o processo UCI, verifica `uciok`, `readyok`, confirma as opções, carrega o checkpoint real, executa `go depth 2`, verifica duas variantes MultiPV e exige um `bestmove` legal. O teste pode levar alguns minutos na primeira carga do PyTorch.
+
+Para depuração manual, inicie:
+
+```powershell
+.\\.venv\\Scripts\\python.exe -u .\\kasparov_uci.py --weights .\\models\\kasparov_policy.pt --threads 2
+```
+
+Depois envie, um por vez:
+
+```text
+uci
+isready
+setoption name MultiPV value 2
+setoption name Search Depth value 4
+position startpos
+go depth 2
+```
+
+A busca deve terminar com `bestmove`. Se aparecer `info string Falha na busca:`, registre a mensagem completa.
+
+### Limitações e validação pendente
+
+- A CNN é somente uma Policy Head: ordena movimentos, mas não fornece avaliação de valor. As folhas são avaliadas por heurística.
+- A codificação treinada representa origem/destino e não diferencia as quatro promoções na saída neural; a busca ainda considera os lances legais.
+- A busca Alpha-Beta ainda não é paralela.
+- O limite Hash é aproximado; a estrutura Python consome memória variável por entrada.
+- O suporte Syzygy foi integrado, mas precisa ser testado com uma coleção real de tablebases no Windows.
+- PVS, Killer Moves, History Heuristic e MultiPV precisam de partidas de regressão e torneios comparativos para avaliar impacto na força e no desempenho.
+- Não há Value Head, WDL calibrado nem previsão confiável de lances restantes. Esses dados não são anunciados como opções UCI.
+- Nenhum Elo é atribuído automaticamente. A força deve ser medida em torneios com cores alternadas, adversários conhecidos, controles de tempo iguais e amostra suficiente.
+
+A busca pode melhorar a qualidade das decisões em relação à política de um único lance, mas isso não garante uma faixa de Elo. A acurácia do treinamento continua sendo uma métrica de imitação, não de força de jogo.
