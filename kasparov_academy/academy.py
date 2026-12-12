@@ -850,28 +850,19 @@ def create_app():
         # evitando que um checkpoint incompleto seja recriado durante a limpeza.
         deleted_models = 0
         if MODEL_DIR.exists():
-            for item in MODEL_DIR.iterdir():
+            for item in list(MODEL_DIR.iterdir()):
                 if item.is_file():
-                    try:
-                        item.unlink()
-                        deleted_models += 1
-                    except OSError:
-                        pass
+                    item.unlink()
+                    deleted_models += 1
                 elif item.is_dir():
-                    try:
-                        shutil.rmtree(item)
-                        deleted_models += 1
-                    except OSError:
-                        pass
+                    shutil.rmtree(item)
+                    deleted_models += 1
 
         deleted_experiment_files = 0
         for folder in (DATASET_DIR, RUNTIME_DIR):
             if folder.exists():
-                try:
-                    deleted_experiment_files += sum(1 for p in folder.rglob("*") if p.is_file())
-                    shutil.rmtree(folder)
-                except OSError as exc:
-                    return jsonify({"error": f"Falha ao apagar {folder}: {exc}"}), 500
+                deleted_experiment_files += sum(1 for p in folder.rglob("*") if p.is_file())
+                shutil.rmtree(folder)
             folder.mkdir(parents=True, exist_ok=True)
 
         ensure_dirs()
