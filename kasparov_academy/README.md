@@ -121,3 +121,11 @@ Este módulo não substitui nem modifica `move_prediction/train_maia.py`, que ut
 ## Licença
 
 Este módulo é adicionado ao fork sob a licença GPL-3.0 já presente no repositório. Consulte o arquivo LICENSE na raiz.
+
+
+### Limitações explícitas da primeira versão
+
+- O alvo da política representa origem/destino (64 × 64). Em promoções, o tipo da peça promovida ainda não é uma classe separada; portanto esta versão não deve ser usada como jogador completo.
+- Ainda não há adaptador UCI, máscara de lances legais, análise de partidas nem integração com Arena/WMK Chess Studio.
+- A interface acompanha preparação e treinamento; não transforma o checkpoint em engine pronta para jogar.
+- A primeira execução real em Windows com os PGNs do usuário é a etapa de validação prática. O repositório contém os arquivos completos, mas o treinamento ainda não foi executado neste ambiente.
