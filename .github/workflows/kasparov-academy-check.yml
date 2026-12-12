@@ -19,6 +19,6 @@ jobs:
         with:
           python-version: "3.11"
       - name: Compile academy modules
-        run: python -m py_compile kasparov_academy/academy.py kasparov_academy/training_lab.py
+        run: python -m py_compile kasparov_academy/academy.py kasparov_academy/training_lab.py kasparov_academy/kasparov_uci.py
       - name: Test experiment storage and diagnostics
         run: python -m unittest discover -s tests -p "test_training_lab.py" -v
