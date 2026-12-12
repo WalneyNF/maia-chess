@@ -228,8 +228,11 @@ A branch `feature/kasparov-uci-professional` preserva o checkpoint e o pipeline 
 - Tabela de transposição com limite aproximado derivado de Hash.
 - Ordenação por capturas, promoções, política neural, Killer Moves e History Heuristic.
 - MultiPV na raiz, com avaliação de variantes independentes.
-- Avaliação heurística de material, avanço de peões, centralização e par de bispos.
+- Avaliação configurável: material, posicionamento, mobilidade, segurança do rei e estrutura de peões.
+- Cache neural configurável e tabela Hash persistente entre buscas, limpa por `Clear Hash` ou `ucinewgame`.
+- Seleção de checkpoint por `WeightsFile`, sem alterar os arquivos de treinamento.
 - Suporte opcional a tablebases Syzygy de até 7 peças, quando os arquivos locais estão disponíveis.
+- Estatísticas UCI por profundidade: score, nós, NPS, tempo, seldepth e PV.
 - Controle de profundidade, tempo, nós, relógios e interrupção por `stop`.
 
 ### Opções UCI
@@ -241,6 +244,17 @@ A branch `feature/kasparov-uci-professional` preserva o checkpoint e o pipeline 
 | Search Depth | 8 | 1–64 plies | Limite padrão de profundidade |
 | Quiescence Depth | 6 | 0–16 | Extensão de busca tática |
 | Use Neural Policy | true | true/false | Usa a CNN para ordenar movimentos |
+| WeightsFile | checkpoint padrão | caminho local | Seleciona outro checkpoint compatível |
+| Policy Cache Size | 1024 | 0–100000 | Máximo aproximado de posições em cache; 0 desativa |
+| Clear Hash | — | botão | Limpa a tabela de transposição |
+| Use Material Evaluation | true | true/false | Liga/desliga valores materiais |
+| Use Positional Evaluation | true | true/false | Liga/desliga bônus posicionais e par de bispos |
+| Use Mobility Evaluation | false | true/false | Inclui diferença de mobilidade legal |
+| Use King Safety Evaluation | false | true/false | Penaliza ataques ao rei |
+| Use Pawn Structure Evaluation | true | true/false | Considera peões dobrados, isolados e passados |
+| Mobility Weight | 2 cp | 0–20 | Peso por diferença de mobilidade |
+| King Safety Weight | 12 cp | 0–100 | Penalidade por atacante sobre o rei |
+| Pawn Structure Weight | 10 cp | 0–50 | Peso das características da estrutura de peões |
 | MultiPV | 1 | 1–20 | Número de variantes exibidas por profundidade |
 | Move Overhead | 150 ms | 0–5000 | Reserva de tempo subtraída do orçamento calculado pelos relógios |
 | Draw Score | 0 cp | -500 a 500 | Ajuste da avaliação de posições empatadas |
