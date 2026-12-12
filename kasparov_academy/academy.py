@@ -183,6 +183,12 @@ def inspect_collection(source: Path, filters: dict[str, Any] | None = None, prog
                             break
                         continue
                     if game is None:
+                        # read_game pode retornar None ao encontrar lixo entre partidas;
+                        # tenta localizar o próximo cabeçalho antes de considerar EOF.
+                        if recover_next_pgn_game(handle):
+                            invalid_games += 1
+                            errors.append(f"{file_path.name}: trecho inválido entre partidas; leitura retomada no próximo Event")
+                            continue
                         break
                     total_games += 1
                     headers = game.headers
@@ -307,6 +313,12 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None, progres
                             break
                         continue
                     if game is None:
+                        # read_game pode retornar None ao encontrar lixo entre partidas;
+                        # tenta localizar o próximo cabeçalho antes de considerar EOF.
+                        if recover_next_pgn_game(handle):
+                            invalid_games += 1
+                            errors.append(f"{file_path.name}: trecho inválido entre partidas; leitura retomada no próximo Event")
+                            continue
                         break
                     index += 1
                     total_games += 1
