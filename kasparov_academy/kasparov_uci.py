@@ -480,12 +480,12 @@ class UCIEngine:
                 self.draw_score=n
             elif name=="syzygypath":
                 path=Path(value.strip('"')) if value else None
+                if path is not None and not path.is_dir():
+                    raise ValueError
                 new_tablebase=chess.syzygy.open_tablebase(str(path)) if path else None
                 if self.tablebase is not None: self.tablebase.close()
                 self.tablebase=new_tablebase
                 self.syzygy_path=path
-            elif name=="clear hash":
-                self.info("Tabela de transposição será limpa na próxima busca.")
             elif name=="use neural policy":
                 if value.lower() not in ("true","false"): raise ValueError
                 self.use_neural_policy=value.lower()=="true"
