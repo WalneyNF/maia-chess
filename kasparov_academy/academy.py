@@ -98,19 +98,19 @@ def game_matches(headers: Any, filters: dict[str, Any] | None, ply_count: int | 
     f = normalize_filters(filters)
     white, black = headers.get("White", ""), headers.get("Black", "")
     if f["players"]:
-        white_match = white.strip().casefold() in f["players"]
-        black_match = black.strip().casefold() in f["players"]
+        white_name, black_name = white.strip().casefold(), black.strip().casefold()
         side = f["player_side"]
         if side == "white":
-            candidates = [white_match]
+            matches = [name == white_name for name in f["players"]]
         elif side == "black":
-            candidates = [black_match]
+            matches = [name == black_name for name in f["players"]]
         else:
-            candidates = [white_match, black_match]
+            opponents = {white_name, black_name}
+            matches = [name in opponents for name in f["players"]]
         if f["player_logic"] == "all":
-            if not all(candidates):
+            if not all(matches):
                 return False
-        elif not any(candidates):
+        elif not any(matches):
             return False
     result = headers.get("Result", "*")
     if f["result"] != "any" and result != f["result"]:
