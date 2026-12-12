@@ -67,6 +67,7 @@ def pgn_files(source: Path) -> list[Path]:
         return []
     return sorted(p for p in source.rglob("*") if p.is_file() and p.suffix.lower() == ".pgn")
 
+
 def recover_next_pgn_game(handle) -> bool:
     """Após erro de parsing, procura o próximo cabeçalho Event para retomar o arquivo."""
     while True:
@@ -74,7 +75,7 @@ def recover_next_pgn_game(handle) -> bool:
         line = handle.readline()
         if not line:
             return False
-        if re.match(r'^\\s*\\[Event\\s+"', line, re.IGNORECASE):
+        if re.match(r'^\s*\[Event\s+"', line, re.IGNORECASE):
             handle.seek(position)
             return True
 
