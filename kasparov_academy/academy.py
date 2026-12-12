@@ -182,10 +182,13 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None, progres
     total_games = matched_games = invalid_games = 0
     handles = {key: path.open("w", encoding="utf-8", newline="\n") for key, path in outputs.items()}
     started = time.time()
+    total_bytes = max(1, sum(p.stat().st_size for p in files))
+    bytes_before = 0
     try:
         for file_number, file_path in enumerate(files, start=1):
             if progress:
                 progress({"state":"running","phase":"file","percent":round((file_number-1)/len(files)*100,1),"current_file":file_path.name,"file_number":file_number,"files_total":len(files),"games_read":total_games,"games_imported":matched_games,"positions":sum(v["positions"] for v in counts.values()),"message":f"Lendo arquivo {file_number}/{len(files)}: {file_path.name}"})
+            file_size = max(1, file_path.stat().st_size)
             with file_path.open("r", encoding="utf-8-sig", errors="replace") as handle:
                 index = 0
                 while True:
@@ -203,8 +206,11 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None, progres
                     if not game_matches(headers, filters, len(moves)):
                         continue
                     matched_games += 1
-                    if progress and (matched_games % 10 == 0):
-                        progress({"state":"running","phase":"games","percent":round(file_number/len(files)*100,1),"current_file":file_path.name,"file_number":file_number,"files_total":len(files),"games_read":total_games,"games_imported":matched_games,"positions":sum(v["positions"] for v in counts.values()),"message":f"Processando partidas: {matched_games} aceitas"})
+                    if progress and (total_games % 10 == 0):
+                        try: file_offset = min(file_size, max(0, handle.tell()))
+                        except (OSError, ValueError): file_offset = 0
+                        percent = round(min(99.0, (bytes_before + file_offset) / total_bytes * 100), 1)
+                        progress({"state":"running","phase":"games","percent":percent,"current_file":file_path.name,"file_number":file_number,"files_total":len(files),"games_read":total_games,"games_imported":matched_games,"positions":sum(v["positions"] for v in counts.values()),"message":f"Lendo {file_path.name}: {total_games} partidas analisadas, {matched_games} aceitas"})
                     game_id = game_identifier(file_path, index, headers)
                     split = split_for_game(game_id)
                     board = game.board()
@@ -227,7 +233,11 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None, progres
                         counts[split]["games"].add(game_id)
                         board.push(move)
                         if progress and sum(v["positions"] for v in counts.values()) % 5000 == 0:
-                            progress({"state":"running","phase":"positions","percent":round(file_number/len(files)*100,1),"current_file":file_path.name,"file_number":file_number,"files_total":len(files),"games_read":total_games,"games_imported":matched_games,"positions":sum(v["positions"] for v in counts.values()),"message":"Gerando posições e gravando dataset"})
+                            try: file_offset = min(file_size, max(0, handle.tell()))
+                            except (OSError, ValueError): file_offset = 0
+                            percent = round(min(99.0, (bytes_before + file_offset) / total_bytes * 100), 1)
+                            progress({"state":"running","phase":"positions","percent":percent,"current_file":file_path.name,"file_number":file_number,"files_total":len(files),"games_read":total_games,"games_imported":matched_games,"positions":sum(v["positions"] for v in counts.values()),"message":"Gerando posições e gravando dataset"})
+            bytes_before += file_size
     finally:
         for handle in handles.values():
             handle.close()
