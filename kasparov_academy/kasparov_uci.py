@@ -265,7 +265,7 @@ class Searcher:
             try:
                 self.check(0)
                 scored=[]
-                ordered=self.engine.order_root_moves(self.board,root_moves,bestmove)
+                ordered=self.ordered(self.board,root_moves,bestmove.uci(),0)
                 for move in ordered:
                     self.check(0)
                     self.board.push(move)
