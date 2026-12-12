@@ -29,8 +29,11 @@ MODEL_DIR = ROOT / "models"
 RUNTIME_DIR = ROOT / "runtime"
 STATUS_FILE = RUNTIME_DIR / "training_status.json"
 OPERATION_STATUS_FILE = RUNTIME_DIR / "operation_status.json"
+ANALYSIS_STATUS_FILE = RUNTIME_DIR / "analysis_status.json"
 OPERATION_LOCK = threading.Lock()
 PREPARE_THREAD: threading.Thread | None = None
+ANALYSIS_LOCK = threading.Lock()
+ANALYSIS_THREAD: threading.Thread | None = None
 
 
 def write_operation_status(data: dict[str, Any] | None = None, **kwargs: Any) -> None:
@@ -116,13 +119,38 @@ def game_matches(headers: Any, filters: dict[str, Any] | None, ply_count: int | 
     return True
 
 
-def inspect_collection(source: Path, filters: dict[str, Any] | None = None) -> dict[str, Any]:
+def inspect_collection(source: Path, filters: dict[str, Any] | None = None, progress=None) -> dict[str, Any]:
+    """Gera estatísticas descritivas da coleção PGN, sem alterar os arquivos."""
     files = pgn_files(source)
+    if not files:
+        raise FileNotFoundError(f"Nenhum arquivo .pgn encontrado em: {source}")
+    total_bytes = max(1, sum(max(0, p.stat().st_size) for p in files))
+    bytes_before = 0
     total_games = matched_games = positions = invalid_games = 0
-    player_names: dict[str, int] = {}
+    player_stats: dict[str, dict[str, int]] = {}
+    results = {"1-0": 0, "0-1": 0, "1/2-1/2": 0, "*": 0, "other": 0}
+    years: dict[str, int] = {}
+    openings: dict[str, dict[str, Any]] = {}
+    terminations: dict[str, int] = {}
+    lengths: list[int] = []
     errors: list[str] = []
-    for file_path in files:
+    longest_games: list[dict[str, Any]] = []
+    started = time.time()
+
+    def emit(file_number: int, file_path: Path, offset: int = 0):
+        if progress:
+            progress({"state": "running", "phase": "games",
+                      "percent": round(min(99.0, (bytes_before + max(0, offset)) / total_bytes * 100), 1),
+                      "file_number": file_number, "files_total": len(files),
+                      "current_file": file_path.name, "games_read": total_games,
+                      "games_matched": matched_games, "positions": positions,
+                      "invalid_games": invalid_games,
+                      "message": f"Analisando {file_path.name}: {total_games:,} partidas lidas",
+                      "elapsed_seconds": round(time.time() - started, 1)})
+
+    for file_number, file_path in enumerate(files, start=1):
         try:
+            file_size = max(0, file_path.stat().st_size)
             with file_path.open("r", encoding="utf-8-sig", errors="replace") as handle:
                 while True:
                     try:
@@ -135,28 +163,71 @@ def inspect_collection(source: Path, filters: dict[str, Any] | None = None) -> d
                         break
                     total_games += 1
                     headers = game.headers
-                    for player in (headers.get("White", ""), headers.get("Black", "")):
-                        if player:
-                            player_names[player] = player_names.get(player, 0) + 1
-                    if not game_matches(headers, filters):
-                        continue
-                    matched_games += 1
-                    board = game.board()
-                    for move in game.mainline_moves():
-                        if move not in board.legal_moves:
-                            invalid_games += 1
-                            break
-                        positions += 1
-                        board.push(move)
+                    result = headers.get("Result", "*")
+                    results[result if result in ("1-0", "0-1", "1/2-1/2", "*") else "other"] += 1
+                    date = headers.get("Date", "")
+                    year = date[:4] if len(date) >= 4 and date[:4].isdigit() else "Desconhecido"
+                    years[year] = years.get(year, 0) + 1
+                    termination = headers.get("Termination", "Não informado")
+                    terminations[termination] = terminations.get(termination, 0) + 1
+                    white = headers.get("White", "").strip() or "Desconhecido"
+                    black = headers.get("Black", "").strip() or "Desconhecido"
+                    for player in (white, black):
+                        player_stats.setdefault(player, {"played": 0, "wins": 0, "draws": 0, "losses": 0})["played"] += 1
+                    if result == "1-0":
+                        player_stats[white]["wins"] += 1
+                        player_stats[black]["losses"] += 1
+                    elif result == "0-1":
+                        player_stats[black]["wins"] += 1
+                        player_stats[white]["losses"] += 1
+                    elif result == "1/2-1/2":
+                        player_stats[white]["draws"] += 1
+                        player_stats[black]["draws"] += 1
+                    eco = headers.get("ECO", "").strip() or "Sem ECO"
+                    opening_name = headers.get("Opening", "").strip() or "Abertura não identificada"
+                    key = f"{eco} — {opening_name}"
+                    opening = openings.setdefault(key, {"eco": eco, "name": opening_name, "games": 0, "white_wins": 0, "black_wins": 0, "draws": 0})
+                    opening["games"] += 1
+                    if result == "1-0": opening["white_wins"] += 1
+                    elif result == "0-1": opening["black_wins"] += 1
+                    elif result == "1/2-1/2": opening["draws"] += 1
+                    ply_count = sum(1 for _ in game.mainline_moves())
+                    lengths.append(ply_count)
+                    positions += ply_count
+                    if game_matches(headers, filters, ply_count):
+                        matched_games += 1
+                    if ply_count:
+                        longest_games.append({"white": white, "black": black, "result": result, "date": date, "plies": ply_count, "event": headers.get("Event", "")})
+                        longest_games.sort(key=lambda row: row["plies"], reverse=True)
+                        del longest_games[10:]
+                    if total_games % 25 == 0:
+                        try: offset = handle.tell()
+                        except (OSError, ValueError): offset = 0
+                        emit(file_number, file_path, offset)
+            bytes_before += file_size
         except OSError as exc:
             errors.append(f"{file_path}: {exc}")
-    return {
+
+    result_data = {
         "source": str(source), "files": len(files), "games": total_games,
-        "matched_games": matched_games, "positions": positions,
-        "invalid_games": invalid_games,
-        "players": sorted(player_names.items(), key=lambda item: (-item[1], item[0]))[:100],
-        "errors": errors[:20],
+        "matched_games": matched_games, "positions": positions, "invalid_games": invalid_games,
+        "players": [{"name": name, **stats} for name, stats in sorted(player_stats.items(), key=lambda item: (-item[1]["played"], item[0]))[:100]],
+        "results": results,
+        "years": [{"year": year, "games": count} for year, count in sorted(years.items())],
+        "openings": sorted(openings.values(), key=lambda row: (-row["games"], row["eco"], row["name"]))[:30],
+        "terminations": [{"name": name, "games": count} for name, count in sorted(terminations.items(), key=lambda item: -item[1])[:15]],
+        "average_plies": round(sum(lengths) / len(lengths), 1) if lengths else 0,
+        "min_plies": min(lengths) if lengths else 0, "max_plies": max(lengths) if lengths else 0,
+        "longest_games": longest_games, "errors": errors[:20],
+        "elapsed_seconds": round(time.time() - started, 1),
     }
+    if progress:
+        progress({"state": "completed", "phase": "completed", "percent": 100,
+                  "file_number": len(files), "files_total": len(files), "games_read": total_games,
+                  "games_matched": matched_games, "positions": positions, "invalid_games": invalid_games,
+                  "elapsed_seconds": result_data["elapsed_seconds"], "message": "Análise estatística concluída.",
+                  "result": result_data})
+    return result_data
 
 
 def split_for_game(game_id: str) -> str:
@@ -477,6 +548,22 @@ button.secondary{background:var(--panel2);color:var(--text);border:1px solid var
 <div class="card"><div class="label">Posições / lances importáveis</div><div class="metric" id="positions">—</div></div>
 </section>
 <section class="card section">
+<h2>Análise estatística da coleção</h2>
+<div class="status" id="analysisStatus">Aguardando análise. Esta etapa apenas lê os PGNs e não interfere no treinamento.</div>
+<div style="height:10px;background:#10101a;border:1px solid var(--line);border-radius:20px;overflow:hidden;margin:10px 0"><div id="analysisBar" style="height:100%;width:0;background:linear-gradient(90deg,var(--purple),var(--cyan));transition:width .25s"></div></div>
+<div class="small" id="analysisProgress">Nenhuma análise em andamento.</div>
+<div class="grid section">
+<div class="card"><div class="label">Média de meio-lances por partida</div><div class="metric" id="avgPlies">—</div></div>
+<div class="card"><div class="label">Partida mais longa (meio-lances)</div><div class="metric" id="maxPlies">—</div></div>
+<div class="card"><div class="label">Partidas inválidas</div><div class="metric" id="invalidGames">—</div></div>
+</div>
+<div class="section"><h3>Resultados</h3><div class="status" id="analysisResults">Ainda não analisado.</div></div>
+<div class="section"><h3>Aberturas mais frequentes</h3><div class="status" id="analysisOpenings">Ainda não analisado.</div></div>
+<div class="section"><h3>Jogadores mais presentes</h3><div class="status" id="analysisPlayers">Ainda não analisado.</div></div>
+<div class="section"><h3>Distribuição por ano</h3><div class="status" id="analysisYears">Ainda não analisado.</div></div>
+<div class="section"><h3>Partidas mais longas</h3><div class="status" id="analysisLongest">Ainda não analisado.</div></div>
+</section>
+<section class="card section">
 <h2>2. Filtros avançados (todos opcionais)</h2>
 <p class="small">Por padrão, sem preencher filtros, todas as partidas são importadas. Os filtros são aplicados somente quando você clicar em preparar dataset.</p>
 <div class="field"><label class="small" style="flex:1">Jogadores (trecho do nome, separados por vírgula)<input id="players" placeholder="Ex.: Kasparov, Karpov, Anand"></label>
@@ -529,7 +616,9 @@ const $=id=>document.getElementById(id);
 function filters(){return {players:$('players').value,player_mode:$('playerMode').value,result:$('result').value,date_from:$('dateFrom').value,date_to:$('dateTo').value,min_plies:Number($('minPlies').value||0)}}
 function clearFilters(){$('players').value='';$('playerMode').value='either';$('result').value='any';$('dateFrom').value='';$('dateTo').value='';$('minPlies').value='0'}
 async function browse(){try{const r=await fetch('/api/browse',{method:'POST'});const d=await r.json();if(!r.ok)throw Error(d.error);if(d.path)$('source').value=d.path}catch(e){$('status').textContent='Não foi possível abrir o seletor: '+e.message}}
-async function analyze(){const source=$('source').value;$('status').textContent='Analisando todos os PGNs da pasta...';try{const r=await fetch('/api/analyze?source='+encodeURIComponent(source));const d=await r.json();if(!r.ok)throw Error(d.error);$('files').textContent=d.files;$('games').textContent=d.games;$('positions').textContent=d.positions;$('status').textContent='Análise geral concluída. Partidas lidas: '+d.games+'\nPartidas na coleção: '+d.matched_games+'\nPosições legais: '+d.positions+'\nPGNs inválidos: '+d.invalid_games+'\nOs filtros avançados serão aplicados na etapa de importação.\nJogadores encontrados:\n'+d.players.map(p=>p[0]+' ('+p[1]+')').join('\n')}catch(e){$('status').textContent='Erro: '+e.message}}
+async function analyze(){const source=$('source').value;$('analysisStatus').textContent='Solicitando análise estatística...';$('analysisBar').style.width='0%';try{const r=await fetch('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source})});const d=await r.json();if(!r.ok)throw Error(d.error);$('analysisStatus').textContent=d.message||'Análise iniciada.';pollAnalysis()}catch(e){$('analysisStatus').textContent='Erro: '+e.message}}
+async function pollAnalysis(){try{const r=await fetch('/api/analyze-status');const d=await r.json();$('analysisStatus').textContent=d.message||d.state;$('analysisBar').style.width=(d.percent||0)+'%';$('analysisProgress').textContent='Arquivo '+(d.file_number||0)+'/'+(d.files_total||0)+' · Partidas lidas: '+(d.games_read||0)+' · Inválidas: '+(d.invalid_games||0)+' · '+(d.percent||0)+'% · '+(d.elapsed_seconds||0)+'s';if(d.state==='running')setTimeout(pollAnalysis,700);else if(d.state==='completed'&&d.result)renderAnalysis(d.result);else if(d.state==='error')$('analysisStatus').textContent='Falha: '+d.error}catch(e){$('analysisStatus').textContent='Erro ao consultar progresso: '+e.message}}
+function renderAnalysis(d){$('files').textContent=d.files;$('games').textContent=d.games;$('positions').textContent=d.positions;$('avgPlies').textContent=d.average_plies;$('maxPlies').textContent=d.max_plies;$('invalidGames').textContent=d.invalid_games;const rr=d.results||{};$('analysisResults').textContent='Brancas venceram: '+(rr['1-0']||0)+'\\nPretas venceram: '+(rr['0-1']||0)+'\\nEmpates: '+(rr['1/2-1/2']||0)+'\\nNão finalizadas: '+(rr['*']||0)+'\\nOutros: '+(rr.other||0);$('analysisOpenings').textContent=(d.openings||[]).map(o=>o.eco+' · '+o.name+' — '+o.games+' partidas (B '+o.white_wins+' / P '+o.black_wins+' / E '+o.draws+')').join('\\n')||'Sem dados de abertura.';$('analysisPlayers').textContent=(d.players||[]).slice(0,30).map(p=>p.name+' — '+p.played+' partidas | V '+p.wins+' E '+p.draws+' D '+p.losses).join('\\n')||'Sem dados de jogadores.';$('analysisYears').textContent=(d.years||[]).map(y=>y.year+': '+y.games).join('\\n')||'Sem datas disponíveis.';$('analysisLongest').textContent=(d.longest_games||[]).map(g=>g.white+' × '+g.black+' | '+g.result+' | '+g.date+' | '+g.plies+' meio-lances').join('\\n')||'Sem partidas.';$('status').textContent='Análise estatística concluída. Os filtros continuam sendo aplicados somente ao preparar o dataset.'}
 async function prepare(){$('status').textContent='Solicitando preparação do dataset...';$('operationStatus').textContent='Preparação iniciando...';$('operationBar').style.width='0%';try{const r=await fetch('/api/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:$('source').value,filters:filters()})});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=d.message;pollProgress()}catch(e){$('status').textContent='Erro: '+e.message}}
 async function pollProgress(){try{const r=await fetch('/api/progress');const d=await r.json();$('operationStatus').textContent=d.message||d.state||'Aguardando';$('operationBar').style.width=(d.percent||0)+'%';$('operationDetails').textContent='Arquivos: '+(d.file_number||0)+'/'+(d.files_total||0)+' · Partidas lidas: '+(d.games_read||0)+' · Importadas: '+(d.games_imported||0)+' · Posições: '+(d.positions||0)+' · '+(d.percent||0)+'%';if(d.state==='running')setTimeout(pollProgress,700);else if(d.state==='completed'){$('status').textContent='Dataset concluído.\n'+JSON.stringify(d.manifest||d,null,2);analyzeRefresh()}else if(d.state==='error')$('status').textContent='Falha na preparação: '+d.error}catch(e){$('operationStatus').textContent='Não foi possível consultar progresso: '+e.message}}
 async function analyzeRefresh(){try{const r=await fetch('/api/manifest');const d=await r.json();$('status').textContent='Dataset pronto!\n'+JSON.stringify(d,null,2)}catch(e){}}
@@ -571,13 +660,47 @@ def create_app():
         except Exception as exc:
             return jsonify({"error": f"Seletor de pasta indisponível: {exc}"}), 500
 
-    @app.get("/api/analyze")
+    @app.post("/api/analyze")
     def api_analyze():
-        source = Path(request.args.get("source") or DEFAULT_SOURCE).expanduser()
-        result = inspect_collection(source)
-        if result["files"] == 0:
-            return jsonify({"error": f"Nenhum PGN encontrado em {source}"}), 404
-        return jsonify(result)
+        global ANALYSIS_THREAD
+        payload = request.get_json(silent=True) or {}
+        source = Path(payload.get("source") or DEFAULT_SOURCE).expanduser()
+        with ANALYSIS_LOCK:
+            if ANALYSIS_THREAD is not None and ANALYSIS_THREAD.is_alive():
+                return jsonify({"error": "Já existe uma análise em andamento."}), 409
+            files = pgn_files(source)
+            if not files:
+                return jsonify({"error": f"Nenhum PGN encontrado em {source}"}), 404
+            def worker():
+                try:
+                    ensure_dirs()
+                    def update(data):
+                        temp = ANALYSIS_STATUS_FILE.with_suffix(".tmp")
+                        temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                        temp.replace(ANALYSIS_STATUS_FILE)
+                    update({"state": "running", "phase": "starting", "percent": 0,
+                            "file_number": 0, "files_total": len(files), "games_read": 0,
+                            "invalid_games": 0, "message": "Iniciando análise estatística..."})
+                    result = inspect_collection(source, progress=update)
+                    update({"state": "completed", "phase": "completed", "percent": 100,
+                            "message": "Análise estatística concluída.", "result": result,
+                            "games_read": result["games"], "invalid_games": result["invalid_games"],
+                            "file_number": result["files"], "files_total": result["files"],
+                            "elapsed_seconds": result["elapsed_seconds"]})
+                except Exception as exc:
+                    update({"state": "error", "phase": "error", "message": "Erro durante a análise", "error": str(exc)})
+            ANALYSIS_THREAD = threading.Thread(target=worker, daemon=True)
+            ANALYSIS_THREAD.start()
+        return jsonify({"state": "running", "message": "Análise iniciada em segundo plano."}), 202
+
+    @app.get("/api/analyze-status")
+    def api_analyze_status():
+        if ANALYSIS_STATUS_FILE.exists():
+            try:
+                return jsonify(json.loads(ANALYSIS_STATUS_FILE.read_text(encoding="utf-8")))
+            except Exception:
+                pass
+        return jsonify({"state": "idle", "percent": 0, "message": "Nenhuma análise executada."})
 
     @app.post("/api/prepare")
     def api_prepare():
