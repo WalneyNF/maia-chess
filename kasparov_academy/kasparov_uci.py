@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Motor UCI da Academia Kasparov (PyTorch, CPU).
 
-Protocolo UCI persistente para Arena e outros clientes. A rede atual é uma
-policy CNN de um passo: seleciona o maior logit entre os lances legais.
-Não implementa busca minimax/Alpha-Beta nem value head.
+Protocolo UCI persistente para Arena e outros clientes. A CNN original é usada
+para ordenar lances dentro de uma busca Negamax/Alpha-Beta. A avaliação das folhas
+é heurística; o checkpoint ainda não possui uma Value Head.
 """
 from __future__ import annotations
 
