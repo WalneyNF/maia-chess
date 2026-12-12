@@ -67,6 +67,17 @@ def pgn_files(source: Path) -> list[Path]:
         return []
     return sorted(p for p in source.rglob("*") if p.is_file() and p.suffix.lower() == ".pgn")
 
+def recover_next_pgn_game(handle) -> bool:
+    """Após erro de parsing, procura o próximo cabeçalho Event para retomar o arquivo."""
+    while True:
+        position = handle.tell()
+        line = handle.readline()
+        if not line:
+            return False
+        if re.match(r'^\\s*\\[Event\\s+"', line, re.IGNORECASE):
+            handle.seek(position)
+            return True
+
 
 def game_identifier(path: Path, index: int, headers: Any) -> str:
     raw = "|".join([
@@ -166,8 +177,10 @@ def inspect_collection(source: Path, filters: dict[str, Any] | None = None, prog
                         game = chess.pgn.read_game(handle)
                     except Exception as exc:
                         invalid_games += 1
-                        errors.append(f"{file_path.name}: {exc}")
-                        break
+                        errors.append(f"{file_path.name}: erro de leitura; tentando recuperar próxima partida: {exc}")
+                        if not recover_next_pgn_game(handle):
+                            break
+                        continue
                     if game is None:
                         break
                     total_games += 1
@@ -286,17 +299,32 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None, progres
                 while True:
                     try:
                         game = chess.pgn.read_game(handle)
-                    except Exception:
+                    except Exception as exc:
                         invalid_games += 1
-                        break
+                        write_operation_status({"phase":"recovering","current_file":file_path.name,"message":f"Erro de leitura; tentando recuperar a próxima partida: {exc}"})
+                        if not recover_next_pgn_game(handle):
+                            break
+                        continue
                     if game is None:
                         break
                     index += 1
                     total_games += 1
                     headers = game.headers
                     moves = list(game.mainline_moves())
+                    # Validar a partida inteira antes de gravar para não deixar
+                    # posições parciais de uma partida com lances ilegais.
+                    validation_board = game.board()
+                    illegal_line = False
+                    for candidate in moves:
+                        if candidate not in validation_board.legal_moves:
+                            illegal_line = True
+                            break
+                        validation_board.push(candidate)
+                    if illegal_line:
+                        invalid_games += 1
+                        continue
                     # Importação integral: nenhum filtro de jogador, resultado,
-                    # data ou quantidade de lances pode excluir partidas.
+                    # data ou quantidade de lances pode excluir partidas válidas.
                     matched_games += 1
                     if progress and (total_games % 10 == 0):
                         try: file_offset = min(file_size, max(0, handle.tell()))
@@ -308,8 +336,7 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None, progres
                     board = game.board()
                     for ply, move in enumerate(moves, start=1):
                         if move not in board.legal_moves:
-                            invalid_games += 1
-                            break
+                            raise RuntimeError("Validação interna inconsistente: lance ilegal após pré-validação")
                         record = {
                             "game_id": game_id, "source_file": str(file_path),
                             "white": headers.get("White", ""), "black": headers.get("Black", ""),
