@@ -1,173 +1,204 @@
-# Aligning Superhuman AI with Human Behavior: Chess as a Model System
+# Maia Chess — documentação em português
 
-## [website](https://maiachess.com)/[paper](https://arxiv.org/abs/2006.01855)/[code](https://github.com/CSSLab/maia-chess)/[lichess](https://lichess.org/team/maia-bots)
+> Fork de estudo e desenvolvimento do projeto Maia Chess. Esta documentação explica a estrutura encontrada neste repositório e como preparar os ambientes de inferência e treinamento.
+>
+> **Atenção:** este repositório contém código Python para pesquisa, preparação de dados e treinamento de modelos. Ele não é, por si só, o código-fonte do executável Leela Chess Zero (`lc0`). Os arquivos de pesos Maia são carregados pelo LC0.
 
-🆕♟️🤖🚀✨ **Maia-3 is now available!** The state of the art in human chess modeling built with our new Chessformer architecture. Outperforms all prior models with significantly fewer parameters.
+## 1. O que é o Maia?
 
-- 📄 **Paper@ICML '26**: [Chessformer: A Unified Architecture for Chess Modeling](https://arxiv.org/pdf/2605.19091)
-- 🤖 **Models**: [HuggingFace models](https://huggingface.co/collections/UofTCSSLab/maia3)
-- 💻 **Code**: [Maia-3](https://github.com/CSSLab/maia3)
+Maia é uma família de redes neurais treinadas para modelar como pessoas jogam xadrez em diferentes níveis de habilidade. O modelo fornece uma distribuição de jogadas humanas prováveis; o LC0 funciona como o motor que carrega a rede e conversa com programas de xadrez pelo protocolo UCI.
 
----
+O projeto original disponibiliza modelos direcionados a diferentes faixas de rating, incluindo 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800 e 1900.
 
-🆕♟️🤖🚀✨ **Maia-2 is now available!** The next generation of human-like chess AI with a unified model that coherently captures human play across skill levels.
+**Importante:** o rating indicado é o nível-alvo dos dados/modelo, não uma garantia de que o motor terá exatamente aquele Elo em toda plataforma, controle de tempo ou conjunto de posições.
 
-- 📄 **Paper@NeurIPS '24**: [Maia-2: A Unified Model for Human-AI Alignment in Chess](https://arxiv.org/abs/2409.20553)
-- 💻 **Code**: [Maia-2](https://github.com/CSSLab/maia2)
+## 2. O que existe neste fork
 
----
+A estrutura identificada no repositório inclui:
 
-A collection of chess engines that play like humans, from ELO 1100 to 1900.
+| Caminho | Finalidade |
+|---|---|
+| `move_prediction/` | Preparação de partidas e treinamento do modelo que prevê jogadas. |
+| `move_prediction/maia_config.yaml` | Configuração de dataset, treinamento e arquitetura da rede. |
+| `move_prediction/train_maia.py` | Pipeline TensorFlow para treinamento dos pesos Maia. |
+| `move_prediction/pgn_to_trainingdata.sh` | Divide PGNs e chama ferramentas externas para gerar dados de treinamento. |
+| `move_prediction/maia_chess_backend/` | Código auxiliar usado pelo pipeline Maia. |
+| `blunder_prediction/` | Código relacionado à previsão de erros/blunders. |
+| `requirements.txt` | Dependências Python declaradas pelo projeto. |
+| `maia_env.yml` | Ambiente Conda histórico, com versões antigas de Python, TensorFlow, CUDA e outras bibliotecas. |
 
-![The accuracy of the different maias across ELO range](images/all_lineplot.png)
+O arquivo de configuração presente no repositório chama-se **`maia_config.yaml`** (extensão `.yaml`), embora algumas instruções antigas mencionem `.yml`.
 
-In this repo is our 9 final maia models saved as Leela Chess neural networks, and the code to create more and reproduce our results.
+## 3. Inferência: jogar contra um Maia pronto
 
-Our [website](https://maiachess.com) has information about the project and team.
+Para jogar contra um modelo já treinado, você não precisa treinar a rede. Precisa de:
 
-You can also play against three of of our models on Lichess:
+1. Um executável LC0 compatível com seu sistema.
+2. Um arquivo de pesos Maia, por exemplo `maia-1100.pb.gz`.
+3. Um programa de xadrez que consiga iniciar engines UCI.
 
-+ [`maia1`](https://lichess.org/@/maia1) is targeting ELO 1100
-+ [`maia5`](https://lichess.org/@/maia5) is targeting ELO 1500
-+ [`maia9`](https://lichess.org/@/maia9) is targeting ELO 1900
-+ [`MaiaMystery`](https://lichess.org/@/MaiaMystery) is for testing new versions of Maia
+Exemplo de inicialização pelo terminal:
 
-We also have a Lichess team, [_maia-bots_](https://lichess.org/team/maia-bots), that we will add more bots to.
-
-## How to Run Maia
-
-The Maias are not a full chess framework chess engines, they are just brains (weights) and require a body to work. So you need to load them with [`lc0`](http://lczero.org) and follow the instructions [_here_](http://lczero.org/play/quickstart). Then unlike most other engines you want to *disable* searching, a nodes limit of 1 is what we use. This looks like `go nodes 1` in UCI. Note also, the models are also stronger than the rating they are trained on since they make the _average_ move of a player at that rating.
-
-The links to download the models directly are:
-
-### Models with Lichess Bots
-
-|Targeted Rating | lichess name | link|
-|-----|-----|-----|
-|1100|[_maia1_](https://lichess.org/@/maia1)|[`maia-1100.pb.gz`](https://github.com/CSSLab/maia-chess/releases/download/v1.0/maia-1100.pb.gz)|
-|1500|[_maia5_](https://lichess.org/@/maia5)|[`maia-1500.pb.gz`](https://github.com/CSSLab/maia-chess/releases/download/v1.0/maia-1500.pb.gz)|
-|1900|[_maia9_](https://lichess.org/@/maia9)|[`maia-1900.pb.gz`](https://github.com/CSSLab/maia-chess/releases/download/v1.0/maia-1900.pb.gz)|
-
-The bots on Lichess use opening books that are still in development, since the models play the same move every time.
-
-### Other Models
-
-|Targeted Rating | link|
-|-----|-----|
-|1200|[`maia-1200.pb.gz`](https://github.com/CSSLab/maia-chess/releases/download/v1.0/maia-1200.pb.gz)|
-|1300|[`maia-1300.pb.gz`](https://github.com/CSSLab/maia-chess/releases/download/v1.0/maia-1300.pb.gz)|
-|1400|[`maia-1400.pb.gz`](https://github.com/CSSLab/maia-chess/releases/download/v1.0/maia-1400.pb.gz)|
-|1600|[`maia-1600.pb.gz`](https://github.com/CSSLab/maia-chess/releases/download/v1.0/maia-1600.pb.gz)|
-|1700|[`maia-1700.pb.gz`](https://github.com/CSSLab/maia-chess/releases/download/v1.0/maia-1700.pb.gz)|
-|1800|[`maia-1800.pb.gz`](https://github.com/CSSLab/maia-chess/releases/download/v1.0/maia-1800.pb.gz)|
-
-We also have all the models in the [`maia_weights`](https://github.com/CSSLab/maia-chess/tree/master/maia_weights) folder of the repo.
-
-### Example
-
-When running the models on the command line it should look like this:
-
+```bash
+lc0 --weights=maia-1100.pb.gz
 ```
-:~/maia-chess$ lc0 --weights=model_files/maia-1100.pb.gz
-       _
-|   _ | |
-|_ |_ |_| v0.26.3 built Dec 18 2020
+
+O README do projeto original descreve o uso de busca limitada a **um nó** (`go nodes 1`) para reproduzir a configuração de previsão de jogada usada pelos autores. Uma busca profunda convencional pode alterar o comportamento que se deseja observar no modelo Maia.
+
+Exemplo de comando UCI enviado pelo GUI:
+
+```text
+uci
+isready
+ucinewgame
+position startpos
 go nodes 1
-Loading weights file from: model_files/maia-1100.pb.gz
-Creating backend [cudnn-auto]...
-Switching to [cudnn]...
-...
-info depth 1 seldepth 1 time 831 nodes 1 score cp 6 tbhits 0 pv e2e4
-bestmove e2e4
 ```
 
-`move_prediction/maia_chess_backend` also has the `LeelaEngine` class that uses the config files `move_prediction/model_files/*/config.yaml` to wrap [`python-chess`](https://python-chess.readthedocs.io) and allow the models to be used in Python.
+A aplicação deve aguardar `uciok`, `readyok` e, ao final da busca, `bestmove`. O caminho do arquivo de pesos deve ser configurado conforme a instalação local.
 
-## Datasets
+## 4. Preparar o ambiente de desenvolvimento
 
-As part of our analysis all the game on Lichess with stockfish analysis were processed into csv files. These can be found [here](http://csslab.cs.toronto.edu/datasets/#maia_kdd)
+O ambiente fornecido pelo projeto é antigo: o arquivo `maia_env.yml` registra Python 3.7, TensorFlow 2.1, PyTorch 1.4 e dependências CUDA/cuDNN daquela época. Não misture esse ambiente com instalações modernas sem testar compatibilidade.
 
-## Code
+### 4.1. Opção recomendada para reproduzir o ambiente histórico
 
-### Move Prediction
+Use uma instalação Conda isolada e avalie o arquivo de ambiente:
 
-To create your own maia from a set of chess games in the PGN format:
-
-1. Setup your environment
-   1. (optional) Install the `conda` environment, [`maia_env.yml`](maia_env.yml)
-   2. Make sure all the required packages are installed from `requirements.txt`
-2. Convert the PGN into the training format
-   1. Add the [`pgn-extract`](https://www.cs.kent.ac.uk/people/staff/djb/pgn-extract/) tool to your path
-   2. Add the [`trainingdata-tool`](https://github.com/DanielUranga/trainingdata-tool) to your path
-   3. Run `move_prediction/pgn_to_trainingdata.sh PGN_FILE_PATH OUTPUT_PATH`
-   4. Wait a bit as the processing is both IO and CPU intense
-   5. The script will create a training and validation set, if you wish to train on the whole set copy the files from `OUTPUT_PATH/validation` to `OUTPUT_PATH/training`
-3. Edit `move_prediction/maia_config.yml`
-   1. Add  `OUTPUT_PATH/training/*/*` to `input_train`
-   2. Add  `OUTPUT_PATH/validation/*/*` to `input_test`
-   3. (optional) If you have multiple GPUS change the `gpu` filed to the one you are using
-   4. (optional) You can also change all the other training parameters here, like the number of layers
-4. Run the training script `move_prediction/train_maia.py PATH_TO_CONFIG`
-5. (optional) You can use tensorboard to watch the training progress, the logs are in `runs/CONFIG_BASENAME/`
-6. Once complete the final model will be in `models/CONFIG_BASENAME/` directory. It will be the one with the largest number
-
-### Replication
-
-To train the models we present in the paper you need to download the raw files from Lichess then cut them into the training sets and process them into the training data format. This is a similar format to the general training instructions just with our specified data, so you will need to have `trainingdata-tool` and `pgn-extract` on your PATH.
-
-Also note that running the scripts manually line by line might be necessary as they do not have any flow control logic. And that `move_prediction/replication-move_training_set.py` is where the main shuffling and games selection logic is.
-
-1. Download the games from [Lichess](https://database.lichess.org/) between January 2017 and November 2019 to `data/lichess_raw`
-2. Run `move_prediction/replication-generate_pgns.sh`
-3. Run `move_prediction/replication-make_leela_files.sh`
-4. Edit `move_prediction/maia_config.yml` and add the elo you want to train:
-   1. input_test : `../data/elo_ranges/${elo}/test`
-   2. output_train : `../data/elo_ranges/${elo}/train`
-5. Run the training script `move_prediction/train_maia.py PATH_TO_CONFIG`
-
-We also include some other (but not all) config files that we tested. Although, we still recommend using the final config `move_prediction/maia_config.yml`.
-
-If you wish to generate the testing set we used you can download the December 2019 data and run `move_prediction/replication-make_testing_pgns.sh`. The data is also avaible for download as a CSV [here](http://csslab.cs.toronto.edu/data/chess/kdd/maia-chess-testing-set.csv.bz2). The script for running models on the dataset is [`replication-run_model_on_csv.py`](move_prediction/replication-run_model_on_csv.py) and requires the `lc0` binary on the path.
-
-### Blunder Prediction
-
-To train the blunder prediction models follow these instructions:
-
-1. Setup your environment
-   1. (optional) Install the `conda` environment, [`maia_env.yml`](maia_env.yml)
-2. Make sure all the required packages are installed from `requirements.txt`
-3. Run `blunder_prediction/make_csvs.sh`
-   1. You will probably need to update the paths, and may want to change the targets or use a for loop
-4. Run `blunder_prediction/mmap_csv.py` on all the csv files
-5. Select a config from `blunder_prediction/configs` and update the paths
-6. Run `blunder_prediction/train_model.py CONFIG_PATH
-
-## Citation
-
-Maia (this repo):
-```
-@inproceedings{mcilroyyoung2020maia,
-  title={Aligning Superhuman AI with Human Behavior: Chess as a Model System},
-  author={McIlroy-Young, Reid and  Sen, Siddhartha and Kleinberg, Jon and Anderson, Ashton},
-  year={2020},
-  booktitle={Proceedings of the 25th ACM SIGKDD international conference on Knowledge discovery and data mining}
-}
-```
-[Maia-2](https://github.com/CSSLab/maia2):
-```
-@inproceedings{tang2024maia,
-       title={Maia-2: A Unified Model for Human-{AI} Alignment in Chess},
-       author={Zhenwei Tang and Difan Jiao and Reid McIlroy-Young and Jon Kleinberg and Siddhartha Sen and Ashton Anderson},
-       booktitle={The Thirty-eighth Annual Conference on Neural Information Processing Systems},
-       year={2024},
-       url={https://openreview.net/forum?id=XWlkhRn14K}
-}
+```bash
+conda env create -f maia_env.yml
+conda activate maia
 ```
 
-## License
+Esse arquivo foi criado para um ambiente Linux antigo e contém pacotes específicos de plataforma. A criação pode falhar em Windows ou em distribuições atuais. Nesse caso, use Linux/WSL2 e trate a instalação como uma reprodução histórica, não como uma instalação moderna garantida.
 
-The software is available under the GPL License.
+### 4.2. Instalação via pip
 
-## Contact
+O `requirements.txt` declara:
 
-Please [open an issue](https://github.com/CSSLab/maia-chess/issues/new) or email [Reid McIlroy-Young](https://reidmcy.com/) to get in touch
+- numpy
+- python-chess
+- pytz
+- humanize
+- tensorboard
+- tensorflow
+- protobuf
+- tensorboardx
+- seaborn
+- matplotlib
+
+A lista não fixa versões. Portanto, executar `pip install -r requirements.txt` em um Python atual **não garante** que as dependências antigas do treinamento funcionarão. Para reproduzir os resultados, comece pelo ambiente Conda histórico e registre as versões efetivamente instaladas.
+
+## 5. Preparar partidas PGN para treinamento
+
+O fluxo documentado usa ferramentas externas:
+
+- **pgn-extract**: processa e divide os arquivos PGN.
+- **trainingdata-tool**: converte partidas para os blocos de dados consumidos pelo treinamento.
+
+O script `move_prediction/pgn_to_trainingdata.sh` recebe dois argumentos: o arquivo PGN de entrada e o diretório de saída.
+
+Exemplo, executado em um shell Bash com as ferramentas no PATH:
+
+```bash
+bash move_prediction/pgn_to_trainingdata.sh partidas.pgn dados_maia
+```
+
+O script cria diretórios de blocos, treinamento e validação. Ele usa comandos e convenções de shell típicos de Linux. Não execute diretamente no CMD do Windows. Para Windows, prefira WSL2 ou adapte e teste o script em separado.
+
+**Atenção aos dados:** partidas, licenças, origem, rating dos jogadores e critérios de filtragem influenciam o modelo. Não misture conjuntos sem documentar sua origem e os critérios usados.
+
+## 6. Configurar e executar o treinamento Maia
+
+Abra `move_prediction/maia_config.yaml`. Os caminhos de treinamento e validação começam como marcadores:
+
+```yaml
+dataset:
+  input_train: 'PATH_TO_TRAINING_FILES'
+  input_test: 'PATH_TO_VAL_FILES'
+```
+
+Substitua esses valores pelos caminhos/globs reais dos blocos gerados. O arquivo também controla parâmetros como:
+
+- precisão (`precision`);
+- tamanho do lote (`batch_size`);
+- quantidade total de etapas (`total_steps`);
+- frequência de checkpoints;
+- tamanho do embaralhamento;
+- taxa de aprendizado e seus limites;
+- filtros e blocos residuais da rede.
+
+O código de treinamento procura arquivos compactados `.gz` nos caminhos configurados e interrompe a execução se encontrar menos de 10 blocos. Isso é uma verificação mínima do script, não uma recomendação de tamanho suficiente para treinar um bom modelo.
+
+Com o ambiente correto e os dados prontos, a chamada prevista pelo código é:
+
+```bash
+python move_prediction/train_maia.py move_prediction/maia_config.yaml
+```
+
+O treinamento é uma tarefa intensiva em CPU, memória, armazenamento e, conforme a configuração, GPU. O arquivo de configuração original usa lote 1024 e 400.000 etapas; não comece com esses valores em uma máquina limitada. Faça primeiro um teste controlado, com um conjunto pequeno e parâmetros reduzidos, antes de qualquer treinamento longo.
+
+O código salva checkpoints e pesos na estrutura de saída sob `models/`. Confira os logs e os arquivos gerados antes de considerar o treinamento concluído.
+
+## 7. Blunder Prediction
+
+O diretório `blunder_prediction/` contém um fluxo separado para previsão de blunders, baseado em PyTorch. O script `blunder_prediction/train_model.py` recebe o caminho de um arquivo de configuração:
+
+```bash
+python blunder_prediction/train_model.py CAMINHO_DA_CONFIGURACAO
+```
+
+Esse fluxo não deve ser confundido com o treinamento dos pesos Maia para previsão de jogadas. Ele tem dependências, dados e configurações próprios; consulte os arquivos desse diretório antes de executá-lo.
+
+## 8. É possível compilar pelo GitHub Actions?
+
+É importante separar três tarefas diferentes:
+
+| Tarefa | GitHub Actions |
+|---|---|
+| Verificar sintaxe Python, estrutura e arquivos | Sim, é uma boa utilização. |
+| Executar testes automatizados pequenos | Sim, desde que existam testes e dependências compatíveis. |
+| Reproduzir o treinamento completo Maia | Não é uma boa tarefa para CI comum: exige grandes datasets, muito tempo, recursos de hardware e dependências antigas. |
+| Gerar o executável LC0 | Não a partir deste repositório: o LC0 é outro projeto e possui seu próprio processo de compilação. |
+
+Na inspeção realizada, não foi localizado um diretório `.github/workflows/` neste fork. Portanto, não há um workflow de Actions identificado nesta revisão. É possível adicionar CI para verificações estáticas e testes pequenos, mas isso não deve ser anunciado como compilação do motor ou treinamento completo.
+
+Os workflows do GitHub Actions são arquivos YAML armazenados em `.github/workflows/`. Os runners hospedados pelo GitHub oferecem ambientes Linux, Windows e macOS; cada execução começa em uma máquina virtual nova. Consulte a documentação oficial antes de configurar versões e ações: [Entender o GitHub Actions](https://docs.github.com/pt/actions/get-started/understand-github-actions).
+
+## 9. Windows: caminho de trabalho sugerido
+
+Para trabalhar no Windows sem alterar o ambiente que já executa seus modelos:
+
+1. Mantenha os pesos Maia e o `lc0.exe` em uma pasta de execução separada.
+2. Clone este repositório em outra pasta, destinada apenas aos fontes.
+3. Use WSL2 para os scripts Bash e ferramentas externas, ou crie adaptações Windows testadas.
+4. Comece pela inferência com pesos existentes; não é necessário treinar para jogar contra Maia.
+5. Só depois prepare um ambiente Conda isolado para estudar treinamento.
+6. Registre comandos, versões, logs, datasets e hashes dos pesos gerados.
+
+## 10. Roteiro de estudo dos fontes
+
+Sugestão de sequência:
+
+1. Ler `move_prediction/maia_config.yaml` para entender os parâmetros.
+2. Ler `move_prediction/train_maia.py` para acompanhar a entrada dos dados e o ciclo de treinamento.
+3. Estudar `move_prediction/pgn_to_trainingdata.sh` e entender o formato intermediário.
+4. Examinar os módulos de `move_prediction/maia_chess_backend/` chamados pelo treinamento.
+5. Estudar separadamente `blunder_prediction/`.
+6. Criar testes pequenos e reproduzíveis antes de modificar a arquitetura.
+7. Comparar qualquer modelo novo com os pesos originais em um conjunto de posições que não tenha sido usado no treinamento.
+
+## 11. Cuidados antes de distribuir modificações
+
+O arquivo `LICENSE` deste repositório contém a **GNU General Public License versão 3 (GPL-3.0)**. Antes de redistribuir uma versão modificada, leia a licença completa, preserve os avisos de autoria e indique claramente as alterações realizadas. Verifique também as licenças e condições dos datasets, ferramentas externas e pesos que forem distribuídos junto com o projeto.
+
+## 12. Referências
+
+- [Este fork — WalneyNF/maia-chess](https://github.com/WalneyNF/maia-chess)
+- [Projeto original — CSSLab/maia-chess](https://github.com/CSSLab/maia-chess)
+- [LCZero — documentação e instalação](https://lczero.org/)
+- [GitHub Actions — documentação](https://docs.github.com/pt/actions)
+
+---
+
+**Objetivo deste fork:** estudar, reproduzir e evoluir os métodos Maia com rastreabilidade. Preserve os modelos originais, faça experiências em configurações e diretórios separados e documente cada alteração.
