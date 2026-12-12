@@ -33,7 +33,8 @@ OPERATION_LOCK = threading.Lock()
 PREPARE_THREAD: threading.Thread | None = None
 
 
-def write_operation_status(**data: Any) -> None:
+def write_operation_status(data: dict[str, Any] | None = None, **kwargs: Any) -> None:
+    data = {**(data or {}), **kwargs}
     ensure_dirs()
     current = {}
     if OPERATION_STATUS_FILE.exists():
