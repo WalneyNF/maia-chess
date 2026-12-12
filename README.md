@@ -202,3 +202,14 @@ O arquivo `LICENSE` deste repositório contém a **GNU General Public License ve
 ---
 
 **Objetivo deste fork:** estudar, reproduzir e evoluir os métodos Maia com rastreabilidade. Preserve os modelos originais, faça experiências em configurações e diretórios separados e documente cada alteração.
+
+
+## 13. Academia de Treinamento Kasparov (Windows / CPU)
+
+Foi adicionado o laboratório independente `kasparov_academy/` para aprender, passo a passo, a preparar PGNs e treinar uma pequena rede de política de lances em CPU.
+
+- Guia e instalação: [kasparov_academy/README.md](kasparov_academy/README.md)
+- Instalador Windows: [install_windows.bat](kasparov_academy/install_windows.bat)
+- Painel local: [run_academy.bat](kasparov_academy/run_academy.bat)
+
+**Separação técnica:** a Academia filtra posições em que Kasparov está para jogar e treina um modelo experimental PyTorch próprio. O checkpoint produzido não é um peso Maia/LC0 e não substitui o pipeline TensorFlow original em `move_prediction/`. A experiência foi separada deliberadamente para não alterar a reprodução do Maia.
