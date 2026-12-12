@@ -242,8 +242,12 @@ class Searcher:
         if model is None: return {}
         try:
             with torch.inference_mode():
-                logits=model(board_to_tensor(board.fen()).unsqueeze(0))[0]
-                scores={move_index(m):float(logits[move_index(m)].item()) for m in board.legal_moves}
+                logits = model(board_to_tensor(board).unsqueeze(0))[0]
+                values = logits.tolist()
+                scores = {
+                    move_index(move): float(values[move_index(move)])
+                    for move in board.legal_moves
+                }
             limit=self.engine.policy_cache_size
             if limit > 0:
                 if len(self.policy_cache)>=limit: self.policy_cache.clear()
@@ -253,7 +257,11 @@ class Searcher:
             return {}
 
     def ordered(self, board, moves, ttmove=None, ply=0):
-        ps=self.policy(board)
+        ps = (
+            self.policy(board)
+            if ply <= self.engine.neural_policy_max_ply
+            else {}
+        )
         def key(m):
             if ttmove and m.uci()==ttmove: return (2_000_000,0.0)
             tactical=0
@@ -450,6 +458,7 @@ class UCIEngine:
         self.search_depth = 8
         self.qdepth = 6
         self.use_neural_policy = True
+        self.neural_policy_max_ply = 2
         self.multipv = 1
         self.move_overhead_ms = 150
         self.draw_score = 0
@@ -524,10 +533,11 @@ class UCIEngine:
             raise RuntimeError("A posição não possui movimentos legais.")
         assert self.model is not None
         with torch.inference_mode():
-            logits = self.model(board_to_tensor(board.fen()).unsqueeze(0))[0]
+            logits = self.model(board_to_tensor(board).unsqueeze(0))[0]
+            values = logits.tolist()
             ranked = []
             for move in legal:
-                score = float(logits[move_index(move)].item())
+                score = float(values[move_index(move)])
                 # A codificação de treinamento ainda não distingue promoções.
                 queen = 1 if move.promotion == chess.QUEEN else 0
                 ranked.append((score, queen, move))
@@ -678,6 +688,10 @@ class UCIEngine:
             elif name=="use neural policy":
                 if value.lower() not in ("true","false"): raise ValueError
                 self.use_neural_policy=value.lower()=="true"
+            elif name=="neural policy max ply":
+                n=int(value)
+                if not 0<=n<=16: raise ValueError
+                self.neural_policy_max_ply=n
             else:
                 self.info(f"Opção não reconhecida: {name}"); return
             self.info(f"{name} ajustado para {value}.")
@@ -698,6 +712,7 @@ class UCIEngine:
             self.out("option name Search Depth type spin default 8 min 1 max 64")
             self.out("option name Quiescence Depth type spin default 6 min 0 max 16")
             self.out("option name Use Neural Policy type check default true")
+            self.out("option name Neural Policy Max Ply type spin default 2 min 0 max 16")
             self.out("option name WeightsFile type string default")
             self.out("option name Policy Cache Size type spin default 1024 min 0 max 100000")
             self.out("option name Clear Hash type button")
