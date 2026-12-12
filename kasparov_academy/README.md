@@ -205,3 +205,7 @@ A versão `models/kasparov_policy.pt` pode ser carregada pelo adaptador `kasparo
 - Só estimar Elo após torneio com amostra suficiente e condições controladas.
 
 A acurácia mede imitação do lance anotado; não é Elo nem probabilidade de vitória. Este checkpoint é incompatível com os pesos `.pb.gz` do Maia/LC0.
+
+### Avaliar o checkpoint sem contaminar o treino
+
+Depois de preparar o dataset e treinar, execute `evaluate_policy.bat`. O script usa exclusivamente `datasets/kasparov/test.jsonl`, aplica máscara de lances legais e registra Top-1, Top-3, Top-5 e NLL em `runtime/evaluation_report.json`. O conjunto de teste deve permanecer reservado: não o use para escolher épocas ou hiperparâmetros. As métricas são de previsão de lances, não Elo.
