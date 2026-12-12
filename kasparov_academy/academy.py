@@ -28,6 +28,24 @@ DATASET_DIR = ROOT / "datasets" / "kasparov"
 MODEL_DIR = ROOT / "models"
 RUNTIME_DIR = ROOT / "runtime"
 STATUS_FILE = RUNTIME_DIR / "training_status.json"
+OPERATION_STATUS_FILE = RUNTIME_DIR / "operation_status.json"
+OPERATION_LOCK = threading.Lock()
+PREPARE_THREAD: threading.Thread | None = None
+
+
+def write_operation_status(**data: Any) -> None:
+    ensure_dirs()
+    current = {}
+    if OPERATION_STATUS_FILE.exists():
+        try:
+            current = json.loads(OPERATION_STATUS_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            current = {}
+    current.update(data)
+    current["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    temporary = OPERATION_STATUS_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(OPERATION_STATUS_FILE)
 MODEL_FILE = MODEL_DIR / "kasparov_policy.pt"  # legado; novos experimentos usam arquivos próprios
 TRAINING_PROCESS: subprocess.Popen | None = None
 PROCESS_LOCK = threading.Lock()
@@ -149,7 +167,7 @@ def split_for_game(game_id: str) -> str:
     return "test"
 
 
-def prepare_dataset(source: Path, filters: dict[str, Any] | None = None) -> dict[str, Any]:
+def prepare_dataset(source: Path, filters: dict[str, Any] | None = None, progress=None) -> dict[str, Any]:
     files = pgn_files(source)
     if not files:
         raise FileNotFoundError(f"Nenhum arquivo .pgn encontrado em: {source}")
@@ -162,8 +180,11 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None) -> dict
     counts = {key: {"positions": 0, "games": set()} for key in outputs}
     total_games = matched_games = invalid_games = 0
     handles = {key: path.open("w", encoding="utf-8", newline="\n") for key, path in outputs.items()}
+    started = time.time()
     try:
-        for file_path in files:
+        for file_number, file_path in enumerate(files, start=1):
+            if progress:
+                progress({"state":"running","phase":"file","percent":round((file_number-1)/len(files)*100,1),"current_file":file_path.name,"file_number":file_number,"files_total":len(files),"games_read":total_games,"games_imported":matched_games,"positions":sum(v["positions"] for v in counts.values()),"message":f"Lendo arquivo {file_number}/{len(files)}: {file_path.name}"})
             with file_path.open("r", encoding="utf-8-sig", errors="replace") as handle:
                 index = 0
                 while True:
@@ -181,6 +202,8 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None) -> dict
                     if not game_matches(headers, filters, len(moves)):
                         continue
                     matched_games += 1
+                    if progress and (matched_games % 10 == 0):
+                        progress({"state":"running","phase":"games","percent":round(file_number/len(files)*100,1),"current_file":file_path.name,"file_number":file_number,"files_total":len(files),"games_read":total_games,"games_imported":matched_games,"positions":sum(v["positions"] for v in counts.values()),"message":f"Processando partidas: {matched_games} aceitas"})
                     game_id = game_identifier(file_path, index, headers)
                     split = split_for_game(game_id)
                     board = game.board()
@@ -202,6 +225,8 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None) -> dict
                         counts[split]["positions"] += 1
                         counts[split]["games"].add(game_id)
                         board.push(move)
+                        if progress and sum(v["positions"] for v in counts.values()) % 5000 == 0:
+                            progress({"state":"running","phase":"positions","percent":round(file_number/len(files)*100,1),"current_file":file_path.name,"file_number":file_number,"files_total":len(files),"games_read":total_games,"games_imported":matched_games,"positions":sum(v["positions"] for v in counts.values()),"message":"Gerando posições e gravando dataset"})
     finally:
         for handle in handles.values():
             handle.close()
@@ -222,6 +247,9 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None) -> dict
         ],
     }
     (DATASET_DIR / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    manifest["elapsed_seconds"] = round(time.time() - started, 1)
+    if progress:
+        progress({"state":"completed","phase":"completed","percent":100,"files_total":len(files),"file_number":len(files),"games_read":total_games,"games_imported":matched_games,"positions":sum(v["positions"] for v in counts.values()),"message":"Dataset gerado e manifesto salvo."})
     return manifest
 
 def board_to_tensor(fen: str):
@@ -323,10 +351,13 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
     status = {"state": "running", "epoch": 0, "epochs": epochs, "message": "Iniciando treinamento CPU"}
     STATUS_FILE.write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    total_train_batches = len(train_loader)
+    total_val_batches = len(val_loader)
+    training_started = time.time()
     for epoch in range(1, epochs + 1):
         model.train()
         loss_sum = correct = seen = 0
-        for features, targets in train_loader:
+        for batch_number, (features, targets) in enumerate(train_loader, start=1):
             optimizer.zero_grad(set_to_none=True)
             logits = model(features)
             loss = criterion(logits, targets)
@@ -335,13 +366,18 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
             loss_sum += float(loss.item()) * len(targets)
             correct += int((logits.argmax(dim=1) == targets).sum().item())
             seen += len(targets)
+            if batch_number == 1 or batch_number % 10 == 0 or batch_number == total_train_batches:
+                elapsed = time.time() - training_started
+                completed_batches = (epoch - 1) * total_train_batches + batch_number
+                total_batches = epochs * total_train_batches
+                STATUS_FILE.write_text(json.dumps({"state":"running","phase":"train","epoch":epoch,"epochs":epochs,"batch":batch_number,"batches":total_train_batches,"overall_percent":round(completed_batches/max(1,total_batches)*100,1),"train_loss":round(loss_sum/max(1,seen),6),"train_accuracy":round(correct/max(1,seen),6),"training_positions":len(train_records),"validation_positions":len(val_records),"elapsed_seconds":round(elapsed,1),"message":f"Época {epoch}/{epochs} · lote {batch_number}/{total_train_batches}"},ensure_ascii=False,indent=2),encoding="utf-8")
         train_loss = loss_sum / max(1, seen)
         train_accuracy = correct / max(1, seen)
 
         model.eval()
         val_loss_sum = val_correct = val_seen = 0
         with torch.no_grad():
-            for features, targets in val_loader:
+            for val_batch_number, (features, targets) in enumerate(val_loader, start=1):
                 logits = model(features)
                 loss = criterion(logits, targets)
                 val_loss_sum += float(loss.item()) * len(targets)
@@ -370,9 +406,11 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
                 "validation_rows": len(val_records),
             }, model_file)
         status = {
-            "state": "running", "epoch": epoch, "epochs": epochs,
+            "state": "running", "phase":"validation", "epoch": epoch, "epochs": epochs,
             "latest": row, "best_validation_accuracy": best_accuracy,
-            "message": f"Época {epoch}/{epochs}",
+            "overall_percent":round(epoch/max(1,epochs)*100,1),
+            "elapsed_seconds":round(time.time()-training_started,1),
+            "message": f"Validação da época {epoch}/{epochs} concluída",
         }
         STATUS_FILE.write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(row, ensure_ascii=False), flush=True)
@@ -442,6 +480,12 @@ button.secondary{background:var(--panel2);color:var(--text);border:1px solid var
 <div class="small section">A rede aprende a prever o lance de quem está para jogar. Por isso, são geradas posições tanto das brancas quanto das pretas. A divisão treino/validação/teste é feita por partida.</div>
 </section>
 <section class="card section">
+<h2>Progresso da operação</h2>
+<div class="status" id="operationStatus">Aguardando uma operação.</div>
+<div style="height:12px;background:#10101a;border:1px solid var(--line);border-radius:20px;overflow:hidden;margin-top:10px"><div id="operationBar" style="height:100%;width:0;background:linear-gradient(90deg,var(--purple),var(--cyan));transition:width .25s"></div></div>
+<div class="small" id="operationDetails">Nenhuma operação em andamento.</div>
+</section>
+<section class="card section">
 <h2>3. Gerenciador de redes</h2>
 <p>As redes treinadas aparecem aqui. Cada novo treinamento gera um checkpoint separado; a rede anterior não é sobrescrita.</p>
 <div class="actions"><button class="secondary" onclick="loadModels()">Atualizar lista de redes</button></div>
@@ -451,6 +495,7 @@ button.secondary{background:var(--panel2);color:var(--text);border:1px solid var
 <h2>4. Treinamento de uma rede nova</h2>
 <div class="actions"><button onclick="train()">Criar rede do zero e treinar · 20 épocas</button><button class="secondary" onclick="status()">Atualizar status</button></div>
 <div class="status section" id="status">Aguardando. Prepare o dataset antes de treinar.</div>
+<div style="height:12px;background:#10101a;border:1px solid var(--line);border-radius:20px;overflow:hidden;margin-top:10px"><div id="trainingBar" style="height:100%;width:0;background:linear-gradient(90deg,var(--purple),var(--cyan));transition:width .25s"></div></div>
 </section>
 <section class="card section">
 <h2>5. Limpeza de experimento</h2>
@@ -474,14 +519,17 @@ function filters(){return {players:$('players').value,player_mode:$('playerMode'
 function clearFilters(){$('players').value='';$('playerMode').value='either';$('result').value='any';$('dateFrom').value='';$('dateTo').value='';$('minPlies').value='0'}
 async function browse(){try{const r=await fetch('/api/browse',{method:'POST'});const d=await r.json();if(!r.ok)throw Error(d.error);if(d.path)$('source').value=d.path}catch(e){$('status').textContent='Não foi possível abrir o seletor: '+e.message}}
 async function analyze(){const source=$('source').value;$('status').textContent='Analisando todos os PGNs da pasta...';try{const r=await fetch('/api/analyze?source='+encodeURIComponent(source));const d=await r.json();if(!r.ok)throw Error(d.error);$('files').textContent=d.files;$('games').textContent=d.games;$('positions').textContent=d.positions;$('status').textContent='Análise geral concluída. Partidas lidas: '+d.games+'\nPartidas na coleção: '+d.matched_games+'\nPosições legais: '+d.positions+'\nPGNs inválidos: '+d.invalid_games+'\nOs filtros avançados serão aplicados na etapa de importação.\nJogadores encontrados:\n'+d.players.map(p=>p[0]+' ('+p[1]+')').join('\n')}catch(e){$('status').textContent='Erro: '+e.message}}
-async function prepare(){$('status').textContent='Importando partidas e criando posições para os dois lados...';try{const r=await fetch('/api/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:$('source').value,filters:filters()})});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=JSON.stringify(d,null,2)}catch(e){$('status').textContent='Erro: '+e.message}}
+async function prepare(){$('status').textContent='Solicitando preparação do dataset...';$('operationStatus').textContent='Preparação iniciando...';$('operationBar').style.width='0%';try{const r=await fetch('/api/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:$('source').value,filters:filters()})});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=d.message;pollProgress()}catch(e){$('status').textContent='Erro: '+e.message}}
+async function pollProgress(){try{const r=await fetch('/api/progress');const d=await r.json();$('operationStatus').textContent=d.message||d.state||'Aguardando';$('operationBar').style.width=(d.percent||0)+'%';$('operationDetails').textContent='Arquivos: '+(d.file_number||0)+'/'+(d.files_total||0)+' · Partidas lidas: '+(d.games_read||0)+' · Importadas: '+(d.games_imported||0)+' · Posições: '+(d.positions||0)+' · '+(d.percent||0)+'%';if(d.state==='running')setTimeout(pollProgress,700);else if(d.state==='completed'){$('status').textContent='Dataset concluído.\n'+JSON.stringify(d.manifest||d,null,2);analyzeRefresh()}else if(d.state==='error')$('status').textContent='Falha na preparação: '+d.error}catch(e){$('operationStatus').textContent='Não foi possível consultar progresso: '+e.message}}
+async function analyzeRefresh(){try{const r=await fetch('/api/manifest');const d=await r.json();$('status').textContent='Dataset pronto!\n'+JSON.stringify(d,null,2)}catch(e){}}
 async function train(){try{const r=await fetch('/api/train',{method:'POST'});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=d.message;setTimeout(status,1500)}catch(e){$('status').textContent='Erro: '+e.message}}
-async function status(){try{const r=await fetch('/api/status');const d=await r.json();$('status').textContent=JSON.stringify(d,null,2)}catch(e){$('status').textContent=e.message}}
+async function status(){try{const r=await fetch('/api/status');const d=await r.json();$('status').textContent=JSON.stringify(d,null,2);$('trainingBar').style.width=(d.overall_percent||0)+'%';if(d.state==='running')$('status').textContent=(d.message||'Treinando')+'\nÉpoca: '+(d.epoch||0)+'/'+(d.epochs||0)+' · Lote: '+(d.batch||0)+'/'+(d.batches||0)+'\nProgresso geral: '+(d.overall_percent||0)+'%\nLoss: '+(d.train_loss??'—')+' · Accuracy: '+(d.train_accuracy??'—')+'\nTempo: '+(d.elapsed_seconds||0)+'s\n'+JSON.stringify(d.latest||{},null,2)}catch(e){$('status').textContent=e.message}}
 async function showManifest(){try{const r=await fetch('/api/manifest');const d=await r.json();$('status').textContent=JSON.stringify(d,null,2)}catch(e){$('status').textContent=e.message}}
 async function loadModels(){try{const r=await fetch('/api/models');const d=await r.json();if(!r.ok)throw Error(d.error);$('models').textContent=d.models.length?d.models.map(m=>m.name+'  |  '+m.size_mb+' MB  |  '+m.modified).join('\\n'):'Nenhum checkpoint encontrado.'}catch(e){$('models').textContent='Erro: '+e.message}}
 async function resetExperiment(){const deleteModels=$('deleteModels').checked;const message=deleteModels?'Isso apagará datasets, métricas E TODOS os checkpoints de redes. Os PGNs originais serão preservados. Continuar?':'Isso apagará datasets preparados e métricas, mas preservará todos os checkpoints e PGNs. Continuar?';if(!confirm(message))return;try{const r=await fetch('/api/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({delete_models:deleteModels})});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=d.message;await loadModels()}catch(e){$('status').textContent='Erro: '+e.message}}
 status();
 loadModels();
+setInterval(()=>{fetch('/api/status').then(r=>r.json()).then(d=>{if(d.state==='running')status()}).catch(()=>{});fetch('/api/progress').then(r=>r.json()).then(d=>{if(d.state==='running'||d.state==='completed'||d.state==='error'){ $('operationStatus').textContent=d.message||d.state;$('operationBar').style.width=(d.percent||0)+'%';$('operationDetails').textContent='Arquivos: '+(d.file_number||0)+'/'+(d.files_total||0)+' · Partidas lidas: '+(d.games_read||0)+' · Importadas: '+(d.games_imported||0)+' · Posições: '+(d.positions||0)}}).catch(()=>{})},1500);
 </script></body></html>
 """
 
@@ -522,12 +570,29 @@ def create_app():
 
     @app.post("/api/prepare")
     def api_prepare():
+        global PREPARE_THREAD
         payload = request.get_json(silent=True) or {}
         source = Path(payload.get("source") or DEFAULT_SOURCE).expanduser()
-        try:
-            return jsonify(prepare_dataset(source, payload.get("filters") or {}))
-        except Exception as exc:
-            return jsonify({"error": str(exc)}), 400
+        with OPERATION_LOCK:
+            if PREPARE_THREAD is not None and PREPARE_THREAD.is_alive():
+                return jsonify({"error":"Já existe uma preparação em andamento."}),409
+            def worker():
+                try:
+                    write_operation_status(state="running",phase="starting",percent=0,message="Iniciando leitura dos PGNs",file_number=0,files_total=0,games_read=0,games_imported=0,positions=0)
+                    manifest=prepare_dataset(source,payload.get("filters") or {},progress=write_operation_status)
+                    write_operation_status(state="completed",phase="completed",percent=100,message="Dataset preparado com sucesso",manifest=manifest,positions=sum(v["positions"] for v in manifest["split"].values()),games_read=manifest["games_read"],games_imported=manifest["games_imported"],files_total=manifest["files"])
+                except Exception as exc:
+                    write_operation_status(state="error",phase="error",message="Erro durante a preparação",error=str(exc))
+            PREPARE_THREAD=threading.Thread(target=worker,daemon=True)
+            PREPARE_THREAD.start()
+        return jsonify({"state":"running","message":"Preparação iniciada. O progresso será atualizado automaticamente."}),202
+
+    @app.get("/api/progress")
+    def api_progress():
+        if OPERATION_STATUS_FILE.exists():
+            try:return jsonify(json.loads(OPERATION_STATUS_FILE.read_text(encoding="utf-8")))
+            except Exception:pass
+        return jsonify({"state":"idle","percent":0,"message":"Nenhuma preparação em andamento."})
 
     @app.post("/api/train")
     def api_train():
