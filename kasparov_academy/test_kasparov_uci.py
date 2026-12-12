@@ -73,8 +73,14 @@ def main() -> int:
     try:
         send("uci")
         uci_lines = wait_for(lambda line: line == "uciok", "uciok")
-        required = ("option name MultiPV", "option name Move Overhead",
-                    "option name SyzygyPath", "option name Use Neural Policy")
+        required = (
+            "option name MultiPV", "option name Move Overhead",
+            "option name SyzygyPath", "option name Use Neural Policy",
+            "option name WeightsFile", "option name Policy Cache Size",
+            "option name Clear Hash", "option name Use Mobility Evaluation",
+            "option name Use King Safety Evaluation",
+            "option name Use Pawn Structure Evaluation",
+        )
         for option in required:
             if not any(option in line for line in uci_lines):
                 raise RuntimeError(f"Opção UCI ausente: {option}")
@@ -89,6 +95,11 @@ def main() -> int:
         send("setoption name MultiPV value 2")
         send("setoption name Move Overhead value 150")
         send("setoption name Draw Score value 0")
+        send("setoption name Use Mobility Evaluation value false")
+        send("setoption name Use King Safety Evaluation value false")
+        send("setoption name Use Pawn Structure Evaluation value true")
+        send("setoption name Policy Cache Size value 1024")
+        send("setoption name Clear Hash")
         send("setoption name Use Neural Policy value true")
         send("position startpos")
         send("go depth 2")
