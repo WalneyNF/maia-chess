@@ -150,7 +150,7 @@ class Searcher:
 
     def policy(self, board):
         if not self.engine.use_neural_policy: return {}
-        key=hash(board)
+        key=board.fen()
         if key in self.policy_cache: return self.policy_cache[key]
         model=self.engine.model
         if model is None: return {}
@@ -207,7 +207,7 @@ class Searcher:
         terminal=self.terminal(board,ply)
         if terminal is not None: return terminal,[]
         if depth<=0: return self.qsearch(board,alpha,beta,ply,self.engine.qdepth),[]
-        key=hash(board); entry=self.tt.get(key); ttmove=None
+        key=board.fen(); entry=self.tt.get(key); ttmove=None
         if entry:
             td,ts,flag,ttmove=entry
             if td>=depth:
