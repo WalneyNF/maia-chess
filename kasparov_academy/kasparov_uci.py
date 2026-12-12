@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import sys
 import threading
+import time
 from pathlib import Path
 
 import chess
@@ -89,6 +90,167 @@ def parse_position(tokens: list[str]) -> chess.Board:
     return board
 
 
+
+class SearchStopped(Exception):
+    pass
+
+
+class Searcher:
+    """Negamax/Alpha-Beta com iterative deepening e quiescence search."""
+
+    VALUES = {chess.PAWN: 100, chess.KNIGHT: 320, chess.BISHOP: 335,
+              chess.ROOK: 500, chess.QUEEN: 900, chess.KING: 0}
+    MATE = 30000
+
+    def __init__(self, engine, board, stop_event, depth, movetime, nodes_limit):
+        self.engine, self.board, self.stop = engine, board.copy(), stop_event
+        self.depth, self.movetime, self.nodes_limit = depth, movetime, nodes_limit
+        self.started = time.monotonic()
+        self.nodes = 0
+        self.seldepth = 0
+        self.tt = {}
+        self.policy_cache = {}
+
+    def check(self, ply):
+        if self.stop.is_set():
+            raise SearchStopped()
+        if self.nodes_limit is not None and self.nodes >= self.nodes_limit:
+            raise SearchStopped()
+        if self.movetime is not None and (time.monotonic()-self.started)*1000 >= self.movetime:
+            raise SearchStopped()
+
+    def evaluate(self, board):
+        score = 0
+        for sq, piece in board.piece_map().items():
+            sign = 1 if piece.color == chess.WHITE else -1
+            value = self.VALUES[piece.piece_type]
+            file_, rank = chess.square_file(sq), chess.square_rank(sq)
+            rr = rank if piece.color == chess.WHITE else 7-rank
+            center = max(0, 7-(abs(file_-3.5)+abs(rank-3.5)))
+            positional = 0
+            if piece.piece_type == chess.PAWN:
+                positional = rr*7 + (8 if file_ in (3,4) else 0)
+            elif piece.piece_type in (chess.KNIGHT, chess.BISHOP):
+                positional = int(center*6)
+            elif piece.piece_type == chess.QUEEN:
+                positional = int(center*2)
+            elif piece.piece_type == chess.KING and len(board.piece_map()) <= 12:
+                positional = int(center*5)
+            score += sign*(value+positional)
+        for color, sign in ((chess.WHITE,1),(chess.BLACK,-1)):
+            if len(board.pieces(chess.BISHOP,color)) >= 2:
+                score += sign*28
+        return score if board.turn == chess.WHITE else -score
+
+    def terminal(self, board, ply):
+        if board.is_checkmate(): return -self.MATE+ply
+        if board.is_stalemate() or board.is_insufficient_material() or board.can_claim_fifty_moves() or board.is_repetition(3):
+            return 0
+        return None
+
+    def policy(self, board):
+        if not self.engine.use_neural_policy: return {}
+        key=hash(board)
+        if key in self.policy_cache: return self.policy_cache[key]
+        model=self.engine.model
+        if model is None: return {}
+        try:
+            with torch.inference_mode():
+                logits=model(board_to_tensor(board.fen()).unsqueeze(0))[0]
+                scores={move_index(m):float(logits[move_index(m)].item()) for m in board.legal_moves}
+            if len(self.policy_cache)>1024: self.policy_cache.clear()
+            self.policy_cache[key]=scores
+            return scores
+        except Exception:
+            return {}
+
+    def ordered(self, board, moves, ttmove=None):
+        ps=self.policy(board)
+        def key(m):
+            if ttmove and m.uci()==ttmove: return (2_000_000,0.0)
+            tactical=0
+            if board.is_capture(m):
+                victim=board.piece_at(m.to_square)
+                if board.is_en_passant(m): victim_value=100
+                else: victim_value=self.VALUES[victim.piece_type] if victim else 0
+                attacker=board.piece_at(m.from_square)
+                attacker_value=self.VALUES[attacker.piece_type] if attacker else 0
+                tactical=1_000_000+victim_value*10-attacker_value
+            if m.promotion: tactical+=900_000+self.VALUES[m.promotion]
+            return (tactical,ps.get(move_index(m),-1e9))
+        return sorted(moves,key=key,reverse=True)
+
+    def qsearch(self, board, alpha, beta, ply, qdepth):
+        self.check(ply); self.nodes+=1; self.seldepth=max(self.seldepth,ply)
+        terminal=self.terminal(board,ply)
+        if terminal is not None: return terminal
+        check=board.is_check()
+        stand=self.evaluate(board)
+        if not check:
+            if stand>=beta: return beta
+            alpha=max(alpha,stand)
+            if qdepth<=0: return alpha
+            moves=[m for m in board.legal_moves if board.is_capture(m) or m.promotion]
+        else:
+            moves=list(board.legal_moves)
+            if qdepth<=-2: return stand
+        for move in self.ordered(board,moves):
+            board.push(move)
+            try: score=-self.qsearch(board,-beta,-alpha,ply+1,qdepth-1)
+            finally: board.pop()
+            if score>=beta: return beta
+            alpha=max(alpha,score)
+        return alpha
+
+    def search(self, board, depth, alpha, beta, ply):
+        self.check(ply); self.nodes+=1; self.seldepth=max(self.seldepth,ply)
+        terminal=self.terminal(board,ply)
+        if terminal is not None: return terminal,[]
+        if depth<=0: return self.qsearch(board,alpha,beta,ply,self.engine.qdepth),[]
+        key=hash(board); entry=self.tt.get(key); ttmove=None
+        if entry:
+            td,ts,flag,ttmove=entry
+            if td>=depth:
+                if flag==0: return ts,([chess.Move.from_uci(ttmove)] if ttmove else [])
+                if flag==1: alpha=max(alpha,ts)
+                elif flag==2: beta=min(beta,ts)
+                if alpha>=beta: return ts,([chess.Move.from_uci(ttmove)] if ttmove else [])
+        original_alpha=alpha; best=-32000; bestmove=None; bestpv=[]
+        moves=self.ordered(board,list(board.legal_moves),ttmove)
+        if not moves: return (-self.MATE+ply if board.is_check() else 0),[]
+        for move in moves:
+            board.push(move)
+            try: score,pv=self.search(board,depth-1,-beta,-alpha,ply+1); score=-score
+            finally: board.pop()
+            if score>best: best,bestmove,bestpv=score,move,[move]+pv
+            alpha=max(alpha,score)
+            if alpha>=beta: break
+        flag=2 if best<=original_alpha else (1 if best>=beta else 0)
+        if len(self.tt)>max(2048,self.engine.hash_mb*1024): self.tt.clear()
+        self.tt[key]=(depth,best,flag,bestmove.uci() if bestmove else None)
+        return best,bestpv
+
+    def run(self, root_moves):
+        bestmove=root_moves[0]; bestscore=-32000; bestpv=[bestmove]
+        for depth in range(1,self.depth+1):
+            try:
+                self.check(0); alpha=-32000; iteration_score=-32000; iteration_move=None; iteration_pv=[]
+                for move in self.ordered(self.board,root_moves,bestmove.uci()):
+                    self.check(0); self.board.push(move)
+                    try: score,pv=self.search(self.board,depth-1,-32000,-alpha,1); score=-score
+                    finally: self.board.pop()
+                    if score>iteration_score: iteration_score,iteration_move,iteration_pv=score,move,[move]+pv
+                    alpha=max(alpha,score)
+            except SearchStopped:
+                break
+            if iteration_move:
+                bestmove,bestscore,bestpv=iteration_move,iteration_score,iteration_pv
+                elapsed=max(.001,time.monotonic()-self.started)
+                pvtext=" ".join(m.uci() for m in bestpv)
+                self.engine.out(f"info depth {depth} seldepth {self.seldepth} score cp {bestscore} nodes {self.nodes} nps {int(self.nodes/elapsed)} time {int(elapsed*1000)} pv {pvtext}")
+        return bestmove
+
+
 class UCIEngine:
     def __init__(self, weights: Path, threads: int):
         self.weights = weights.resolve()
@@ -104,6 +266,10 @@ class UCIEngine:
         self.active_stop: threading.Event | None = None
         self.active_fallback = "0000"
         self.closed = False
+        self.hash_mb = 64
+        self.search_depth = 8
+        self.qdepth = 6
+        self.use_neural_policy = True
 
     def out(self, line: str) -> None:
         # stdout é reservado exclusivamente às mensagens UCI.
@@ -170,81 +336,90 @@ class UCIEngine:
     def start_search(self, tokens: list[str]) -> None:
         self.cancel_search()
         with self.lock:
-            board = self.board.copy()
-            legal = list(board.legal_moves)
-            searchmoves: list[str] | None = None
+            board=self.board.copy()
+            legal=list(board.legal_moves)
             if "searchmoves" in tokens:
-                at = tokens.index("searchmoves")
-                searchmoves = []
-                for token in tokens[at + 1:]:
-                    try:
-                        chess.Move.from_uci(token)
-                    except ValueError:
-                        break
-                    searchmoves.append(token)
-                legal = [m for m in legal if m.uci() in searchmoves]
-
+                at=tokens.index("searchmoves"); allowed=[]
+                for token in tokens[at+1:]:
+                    try: move=chess.Move.from_uci(token)
+                    except ValueError: break
+                    if move in legal: allowed.append(move)
+                legal=allowed
             if not legal:
-                self.out("bestmove 0000")
-                return
+                self.out("bestmove 0000"); return
+            fallback=legal[0].uci()
+            self.active_id+=1; job_id=self.active_id
+            stop_event=threading.Event()
+            self.active_stop=stop_event; self.active_fallback=fallback
+        values={}
+        infinite="infinite" in [t.lower() for t in tokens]
+        i=0
+        while i<len(tokens):
+            t=tokens[i].lower()
+            if t in ("depth","nodes","movetime","wtime","btime","winc","binc","movestogo") and i+1<len(tokens):
+                try: values[t]=int(tokens[i+1])
+                except ValueError: pass
+                i+=2
+            else: i+=1
+        depth=max(1,min(64,values.get("depth",self.search_depth)))
+        movetime=values.get("movetime")
+        if movetime is None and not infinite:
+            remaining=values.get("wtime" if board.turn==chess.WHITE else "btime")
+            inc=values.get("winc" if board.turn==chess.WHITE else "binc",0)
+            if remaining is not None:
+                movetime=max(50,min(remaining//max(1,values.get("movestogo",30))+inc*3//4,max(50,remaining//3)))
+        nodes_limit=values.get("nodes")
+        if infinite and "depth" not in values: depth=64
 
-            fallback = legal[0].uci()
-            self.active_id += 1
-            job_id = self.active_id
-            stop_event = threading.Event()
-            self.active_stop = stop_event
-            self.active_fallback = fallback
-
-        def calculate() -> None:
+        def calculate():
+            selected=fallback
             try:
-                move, score = self.choose_move(board)
-                selected = move.uci() if move in legal else fallback
-                self.out(
-                    f"info depth 1 string policy_logit {score:.5f} "
-                    f"epoch {self.epoch} val_accuracy {self.accuracy}"
-                )
+                self.load_model()
+                selected=Searcher(self,board,stop_event,depth,None if infinite else movetime,nodes_limit).run(legal).uci()
+            except SearchStopped:
+                pass
             except Exception as exc:
-                self.info(f"Falha na inferência: {exc}")
-                selected = fallback
-
+                self.info(f"Falha na busca: {exc}")
             with self.lock:
-                if self.closed or stop_event.is_set() or self.active_id != job_id:
-                    return
-                self.active_stop = None
-            self.out("bestmove " + selected)
-
-        threading.Thread(
-            target=calculate,
-            name=f"kasparov-uci-search-{job_id}",
-            daemon=True,
-        ).start()
+                if self.closed or self.active_id!=job_id: return
+                self.active_stop=None
+            self.out("bestmove "+selected)
+        threading.Thread(target=calculate,name=f"kasparov-search-{job_id}",daemon=True).start()
 
     def set_option(self, tokens: list[str]) -> None:
-        if not tokens or tokens[0].lower() != "name":
-            self.info("setoption inválido.")
-            return
-        lower = [token.lower() for token in tokens]
+        if not tokens or tokens[0].lower()!="name":
+            self.info("setoption inválido."); return
+        lower=[t.lower() for t in tokens]
         try:
-            value_at = lower.index("value")
-            name = " ".join(tokens[1:value_at]).strip().lower()
-            value = " ".join(tokens[value_at + 1:]).strip()
+            at=lower.index("value"); name=" ".join(tokens[1:at]).strip().lower(); value=" ".join(tokens[at+1:]).strip()
         except ValueError:
-            name = " ".join(tokens[1:]).strip().lower()
-            value = ""
-        if name == "threads":
-            try:
-                new_threads = int(value)
-                if not 1 <= new_threads <= 16:
-                    raise ValueError
-            except ValueError:
-                self.info("Threads deve ser um inteiro entre 1 e 16.")
-                return
-            self.threads = new_threads
-            if self.model is not None:
-                torch.set_num_threads(self.threads)
-            self.info(f"Threads ajustado para {self.threads}.")
-        else:
-            self.info(f"Opção não reconhecida: {name}")
+            name=" ".join(tokens[1:]).strip().lower(); value=""
+        try:
+            if name=="threads":
+                n=int(value)
+                if not 1<=n<=16: raise ValueError
+                self.threads=n
+                if self.model is not None: torch.set_num_threads(n)
+            elif name=="hash":
+                n=int(value)
+                if not 1<=n<=2048: raise ValueError
+                self.hash_mb=n
+            elif name=="search depth":
+                n=int(value)
+                if not 1<=n<=64: raise ValueError
+                self.search_depth=n
+            elif name=="quiescence depth":
+                n=int(value)
+                if not 0<=n<=16: raise ValueError
+                self.qdepth=n
+            elif name=="use neural policy":
+                if value.lower() not in ("true","false"): raise ValueError
+                self.use_neural_policy=value.lower()=="true"
+            else:
+                self.info(f"Opção não reconhecida: {name}"); return
+            self.info(f"{name} ajustado para {value}.")
+        except ValueError:
+            self.info(f"Valor inválido para {name}: {value}")
 
     def handle(self, raw: str) -> bool:
         parts = raw.strip().split()
@@ -256,6 +431,10 @@ class UCIEngine:
             self.out("id name WMK Kasparov Policy CNN")
             self.out("id author Walney Moreira Klein")
             self.out("option name Threads type spin default 2 min 1 max 16")
+            self.out("option name Hash type spin default 64 min 1 max 2048")
+            self.out("option name Search Depth type spin default 8 min 1 max 64")
+            self.out("option name Quiescence Depth type spin default 6 min 0 max 16")
+            self.out("option name Use Neural Policy type check default true")
             self.out("uciok")
         elif command == "isready":
             self.out("readyok")
