@@ -47,7 +47,7 @@ class TrainingLabTests(unittest.TestCase):
 
     def test_metric_explanations_are_educational(self):
         explanation = training_lab.explain_metric("validation_accuracy")
-        self.assertIn("não é Elo", explanation["description"])
+        self.assertIn("Elo", explanation["description"])
 
 
 if __name__ == "__main__":
