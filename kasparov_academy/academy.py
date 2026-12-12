@@ -629,14 +629,21 @@ button.secondary{background:var(--panel2);color:var(--text);border:1px solid var
 <div style="height:12px;background:#10101a;border:1px solid var(--line);border-radius:20px;overflow:hidden;margin-top:10px"><div id="trainingBar" style="height:100%;width:0;background:linear-gradient(90deg,var(--purple),var(--cyan));transition:width .25s"></div></div>
 </section>
 <section class="card section">
-<h2>5. Limpeza de experimento</h2>
+<h2>5. Parar treinamento e apagar experimento</h2>
+<p>Interrompe imediatamente o treinamento em execução e remove datasets, métricas, logs, estados e todos os checkpoints da pasta de modelos, inclusive arquivos incompletos. Os PGNs originais e os arquivos do programa são preservados.</p>
+<div class="warning">Esta ação é definitiva. Todos os modelos existentes serão excluídos, inclusive os treinados anteriormente.</div>
+<div class="actions section"><button style="background:#b94a62;color:white" onclick="purgeEverything()">CANCELAR TREINAMENTO E APAGAR TUDO</button></div>
+<div class="status section" id="purgeStatus">Nenhuma limpeza executada.</div>
+</section>
+<section class="card section">
+<h2>6. Limpeza seletiva de experimento</h2>
 <p>Limpa os datasets preparados, manifesto, métricas e estado do treinamento. Os PGNs originais nunca são apagados.</p>
 <label class="small"><input type="checkbox" id="deleteModels" style="min-width:0;flex:0"> Também apagar todos os checkpoints de redes (incluindo a rede antiga)</label>
 <div class="actions section"><button class="secondary" onclick="resetExperiment()">Limpar experimento para começar novamente</button></div>
 <div class="small">A exclusão dos modelos exige marcar a opção e confirmar. Sem marcar, os pesos existentes são preservados.</div>
 </section>
 <section class="card section">
-<h2>6. Aprenda o pipeline</h2>
+<h2>7. Aprenda o pipeline</h2>
 <div class="small">
 <b>PGN → filtro de jogador → FEN + lance UCI → tensores 18×8×8 → CNN → checkpoint PyTorch.</b><br>
 O modelo aprende imitação de lances, não avaliação de posições nem Elo. O checkpoint gerado é experimental e não é compatível diretamente com LC0. O pipeline Maia original continua separado.
@@ -662,6 +669,7 @@ async function status(){try{const r=await fetch('/api/status');const d=await r.j
 async function showManifest(){try{const r=await fetch('/api/manifest');const d=await r.json();$('status').textContent=JSON.stringify(d,null,2)}catch(e){$('status').textContent=e.message}}
 async function loadModels(){try{const r=await fetch('/api/models');const d=await r.json();if(!r.ok)throw Error(d.error);$('models').textContent=d.models.length?d.models.map(m=>m.name+'  |  '+m.size_mb+' MB  |  '+m.modified).join('\\n'):'Nenhum checkpoint encontrado.'}catch(e){$('models').textContent='Erro: '+e.message}}
 async function resetExperiment(){const deleteModels=$('deleteModels').checked;const message=deleteModels?'Isso apagará datasets, métricas E TODOS os checkpoints de redes. Os PGNs originais serão preservados. Continuar?':'Isso apagará datasets preparados e métricas, mas preservará todos os checkpoints e PGNs. Continuar?';if(!confirm(message))return;try{const r=await fetch('/api/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({delete_models:deleteModels})});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=d.message;await loadModels()}catch(e){$('status').textContent='Erro: '+e.message}}
+async function purgeEverything(){const confirmation=prompt('ATENÇÃO: isso vai encerrar o treinamento e apagar TODOS os modelos, inclusive incompletos, além dos datasets, métricas e logs.\n\nDigite APAGAR para confirmar:');if(confirmation!=='APAGAR')return;$('purgeStatus').textContent='Encerrando treinamento e removendo arquivos...';try{const r=await fetch('/api/purge',{method:'POST'});const d=await r.json();if(!r.ok)throw Error(d.error);$('purgeStatus').textContent=d.message+'\\nProcesso encerrado: '+(d.training_stopped?'sim':'não')+'\\nArquivos de modelos removidos: '+d.models_deleted+'\\nArquivos de dataset/runtime removidos: '+d.experiment_files_deleted;$('status').textContent='Experimento completamente limpo. Nenhum modelo ou dataset permanece.';$('trainingBar').style.width='0%';$('operationBar').style.width='0%';$('operationStatus').textContent='Experimento limpo.';$('operationDetails').textContent='Pronto para iniciar uma nova preparação.';await loadModels()}catch(e){$('purgeStatus').textContent='Falha na limpeza: '+e.message}}
 status();
 loadModels();
 setInterval(()=>{fetch('/api/status').then(r=>r.json()).then(d=>{if(d.state==='running')status()}).catch(()=>{});fetch('/api/progress').then(r=>r.json()).then(d=>{if(d.state==='running'||d.state==='completed'||d.state==='error'){ $('operationStatus').textContent=d.message||d.state;$('operationBar').style.width=(d.percent||0)+'%';$('operationDetails').textContent='Arquivos: '+(d.file_number||0)+'/'+(d.files_total||0)+' · Partidas lidas: '+(d.games_read||0)+' · Importadas: '+(d.games_imported||0)+' · Posições: '+(d.positions||0)}}).catch(()=>{})},1500);
@@ -817,6 +825,72 @@ def create_app():
                     "modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
                 })
         return jsonify({"models": models})
+
+    @app.post("/api/purge")
+    def api_purge():
+        """Para o processo de treino e apaga todos os artefatos do experimento."""
+        global TRAINING_PROCESS
+        stopped = False
+        with PROCESS_LOCK:
+            process = TRAINING_PROCESS
+            if process is not None and process.poll() is None:
+                try:
+                    process.terminate()
+                    process.wait(timeout=8)
+                    stopped = True
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=8)
+                    stopped = True
+                except Exception as exc:
+                    return jsonify({"error": f"Não foi possível encerrar o treinamento: {exc}"}), 500
+            TRAINING_PROCESS = None
+
+        # Só remove artefatos depois de confirmar que o processo terminou,
+        # evitando que um checkpoint incompleto seja recriado durante a limpeza.
+        deleted_models = 0
+        if MODEL_DIR.exists():
+            for item in MODEL_DIR.iterdir():
+                if item.is_file():
+                    try:
+                        item.unlink()
+                        deleted_models += 1
+                    except OSError:
+                        pass
+                elif item.is_dir():
+                    try:
+                        shutil.rmtree(item)
+                        deleted_models += 1
+                    except OSError:
+                        pass
+
+        deleted_experiment_files = 0
+        for folder in (DATASET_DIR, RUNTIME_DIR):
+            if folder.exists():
+                try:
+                    deleted_experiment_files += sum(1 for p in folder.rglob("*") if p.is_file())
+                    shutil.rmtree(folder)
+                except OSError as exc:
+                    return jsonify({"error": f"Falha ao apagar {folder}: {exc}"}), 500
+            folder.mkdir(parents=True, exist_ok=True)
+
+        ensure_dirs()
+        STATUS_FILE.write_text(json.dumps({
+            "state": "idle", "overall_percent": 0,
+            "message": "Treinamento cancelado. Todos os modelos e dados do experimento foram apagados."
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_operation_status(state="idle", phase="idle", percent=0,
+                               message="Experimento limpo. Nenhuma preparação em andamento.",
+                               games_read=0, games_imported=0, positions=0)
+        ANALYSIS_STATUS_FILE.write_text(json.dumps({
+            "state": "idle", "percent": 0, "message": "Análise reiniciada após limpeza."
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        return jsonify({
+            "state": "purged", "training_stopped": stopped,
+            "models_deleted": deleted_models,
+            "experiment_files_deleted": deleted_experiment_files,
+            "message": "Limpeza concluída. Todos os checkpoints (inclusive incompletos), datasets, métricas e logs foram removidos. PGNs originais preservados."
+        })
 
     @app.post("/api/reset")
     def api_reset():
