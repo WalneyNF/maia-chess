@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import chess
+import chess.syzygy
 import torch
 from torch import nn
 
@@ -110,6 +111,8 @@ class Searcher:
         self.seldepth = 0
         self.tt = {}
         self.policy_cache = {}
+        self.killers = {}
+        self.history = {}
 
     def check(self, ply):
         if self.stop.is_set():
@@ -177,6 +180,10 @@ class Searcher:
                 attacker_value=self.VALUES[attacker.piece_type] if attacker else 0
                 tactical=1_000_000+victim_value*10-attacker_value
             if m.promotion: tactical+=900_000+self.VALUES[m.promotion]
+            if not tactical and not board.is_capture(m):
+                killers=self.killers.get(0,[])  # root ordering has no ply context
+                if m.uci() in killers: tactical += 500_000
+                tactical += self.history.get((board.turn,m.from_square,m.to_square),0)
             return (tactical,ps.get(move_index(m),-1e9))
         return sorted(moves,key=key,reverse=True)
 
@@ -184,6 +191,8 @@ class Searcher:
         self.check(ply); self.nodes+=1; self.seldepth=max(self.seldepth,ply)
         terminal=self.terminal(board,ply)
         if terminal is not None: return terminal
+        tb_score=self.engine.probe_tablebase(board)
+        if tb_score is not None: return tb_score
         check=board.is_check()
         stand=self.evaluate(board)
         if not check:
@@ -207,6 +216,8 @@ class Searcher:
         terminal=self.terminal(board,ply)
         if terminal is not None: return terminal,[]
         if depth<=0: return self.qsearch(board,alpha,beta,ply,self.engine.qdepth),[]
+        tb_score=self.engine.probe_tablebase(board)
+        if tb_score is not None: return tb_score,[]
         key=board.fen(); entry=self.tt.get(key); ttmove=None
         if entry:
             td,ts,flag,ttmove=entry
@@ -215,39 +226,61 @@ class Searcher:
                 if flag==1: alpha=max(alpha,ts)
                 elif flag==2: beta=min(beta,ts)
                 if alpha>=beta: return ts,([chess.Move.from_uci(ttmove)] if ttmove else [])
-        original_alpha=alpha; best=-32000; bestmove=None; bestpv=[]
+        original_alpha=alpha; original_beta=beta; best=-32000; bestmove=None; bestpv=[]
         moves=self.ordered(board,list(board.legal_moves),ttmove)
         if not moves: return (-self.MATE+ply if board.is_check() else 0),[]
-        for move in moves:
+        for index, move in enumerate(moves):
+            quiet = not board.is_capture(move) and not move.promotion
             board.push(move)
-            try: score,pv=self.search(board,depth-1,-beta,-alpha,ply+1); score=-score
-            finally: board.pop()
+            try:
+                if index == 0:
+                    score,pv=self.search(board,depth-1,-beta,-alpha,ply+1); score=-score
+                else:
+                    score,pv=self.search(board,depth-1,-alpha-1,-alpha,ply+1); score=-score
+                    if alpha < score < beta:
+                        score,pv=self.search(board,depth-1,-beta,-alpha,ply+1); score=-score
+            finally:
+                board.pop()
             if score>best: best,bestmove,bestpv=score,move,[move]+pv
             alpha=max(alpha,score)
-            if alpha>=beta: break
-        flag=2 if best<=original_alpha else (1 if best>=beta else 0)
-        if len(self.tt)>max(2048,self.engine.hash_mb*1024): self.tt.clear()
+            if alpha>=beta:
+                if quiet:
+                    killers=self.killers.setdefault(ply,[])
+                    if move.uci() not in killers:
+                        killers.insert(0,move.uci())
+                        del killers[2:]
+                    side=board.turn
+                    hkey=(side,move.from_square,move.to_square)
+                    self.history[hkey]=min(200000,self.history.get(hkey,0)+depth*depth)
+                break
+        flag=2 if best<=original_alpha else (1 if best>=original_beta else 0)
+        max_entries=max(2048,self.engine.hash_mb*2048)
+        if len(self.tt)>max_entries: self.tt.clear()
         self.tt[key]=(depth,best,flag,bestmove.uci() if bestmove else None)
         return best,bestpv
 
     def run(self, root_moves):
-        bestmove=root_moves[0]; bestscore=-32000; bestpv=[bestmove]
+        bestmove=root_moves[0]
         for depth in range(1,self.depth+1):
             try:
-                self.check(0); alpha=-32000; iteration_score=-32000; iteration_move=None; iteration_pv=[]
-                for move in self.ordered(self.board,root_moves,bestmove.uci()):
-                    self.check(0); self.board.push(move)
-                    try: score,pv=self.search(self.board,depth-1,-32000,-alpha,1); score=-score
+                self.check(0)
+                scored=[]
+                ordered=self.engine.order_root_moves(self.board,root_moves,bestmove)
+                for move in ordered:
+                    self.check(0)
+                    self.board.push(move)
+                    try: score,pv=self.search(self.board,depth-1,-self.MATE,self.MATE,1); score=-score
                     finally: self.board.pop()
-                    if score>iteration_score: iteration_score,iteration_move,iteration_pv=score,move,[move]+pv
-                    alpha=max(alpha,score)
+                    scored.append((score,move,[move]+pv))
+                scored.sort(key=lambda item:item[0],reverse=True)
             except SearchStopped:
                 break
-            if iteration_move:
-                bestmove,bestscore,bestpv=iteration_move,iteration_score,iteration_pv
+            if scored:
+                bestmove=scored[0][1]
                 elapsed=max(.001,time.monotonic()-self.started)
-                pvtext=" ".join(m.uci() for m in bestpv)
-                self.engine.out(f"info depth {depth} seldepth {self.seldepth} score cp {bestscore} nodes {self.nodes} nps {int(self.nodes/elapsed)} time {int(elapsed*1000)} pv {pvtext}")
+                for index,(score,move,pv) in enumerate(scored[:self.engine.multipv],1):
+                    pvtext=" ".join(m.uci() for m in pv)
+                    self.engine.out(f"info depth {depth} seldepth {self.seldepth} multipv {index} score cp {score} nodes {self.nodes} nps {int(self.nodes/elapsed)} time {int(elapsed*1000)} pv {pvtext}")
         return bestmove
 
 
@@ -270,6 +303,11 @@ class UCIEngine:
         self.search_depth = 8
         self.qdepth = 6
         self.use_neural_policy = True
+        self.multipv = 1
+        self.move_overhead_ms = 150
+        self.draw_score = 0
+        self.syzygy_path = None
+        self.tablebase = None
 
     def out(self, line: str) -> None:
         # stdout é reservado exclusivamente às mensagens UCI.
@@ -304,6 +342,26 @@ class UCIEngine:
             self.epoch = payload.get("epoch", "?")
             self.accuracy = payload.get("best_validation_accuracy", "?")
             self.model = model
+
+    def order_root_moves(self, board, moves, previous_best):
+        ordered=list(moves)
+        if previous_best in ordered:
+            ordered.remove(previous_best)
+            ordered.insert(0,previous_best)
+        return ordered
+
+    def probe_tablebase(self, board):
+        if self.tablebase is None:
+            return None
+        if len(board.piece_map()) > 7:
+            return None
+        try:
+            wdl=self.tablebase.probe_wdl(board)
+            if wdl > 0: return 20000 + wdl * 100
+            if wdl < 0: return -20000 + wdl * 100
+            return self.draw_score
+        except (KeyError, ValueError, chess.syzygy.MissingTableError):
+            return None
 
     def cancel_search(self) -> None:
         with self.lock:
@@ -363,7 +421,7 @@ class UCIEngine:
             remaining=values.get("wtime" if board.turn==chess.WHITE else "btime")
             inc=values.get("winc" if board.turn==chess.WHITE else "binc",0)
             if remaining is not None:
-                movetime=max(50,min(remaining//max(1,values.get("movestogo",30))+inc*3//4,max(50,remaining//3)))
+                movetime=max(20,min(remaining//max(1,values.get("movestogo",30))+inc*3//4,max(20,remaining//3))-self.move_overhead_ms)
         nodes_limit=values.get("nodes")
         if infinite and "depth" not in values: depth=64
 
@@ -408,6 +466,26 @@ class UCIEngine:
                 n=int(value)
                 if not 0<=n<=16: raise ValueError
                 self.qdepth=n
+            elif name=="multi pv":
+                n=int(value)
+                if not 1<=n<=20: raise ValueError
+                self.multipv=n
+            elif name=="move overhead":
+                n=int(value)
+                if not 0<=n<=5000: raise ValueError
+                self.move_overhead_ms=n
+            elif name=="draw score":
+                n=int(value)
+                if not -500<=n<=500: raise ValueError
+                self.draw_score=n
+            elif name=="syzygypath":
+                path=Path(value.strip('"')) if value else None
+                new_tablebase=chess.syzygy.open_tablebase(str(path)) if path else None
+                if self.tablebase is not None: self.tablebase.close()
+                self.tablebase=new_tablebase
+                self.syzygy_path=path
+            elif name=="clear hash":
+                self.info("Tabela de transposição será limpa na próxima busca.")
             elif name=="use neural policy":
                 if value.lower() not in ("true","false"): raise ValueError
                 self.use_neural_policy=value.lower()=="true"
@@ -431,6 +509,10 @@ class UCIEngine:
             self.out("option name Search Depth type spin default 8 min 1 max 64")
             self.out("option name Quiescence Depth type spin default 6 min 0 max 16")
             self.out("option name Use Neural Policy type check default true")
+            self.out("option name MultiPV type spin default 1 min 1 max 20")
+            self.out("option name Move Overhead type spin default 150 min 0 max 5000")
+            self.out("option name Draw Score type spin default 0 min -500 max 500")
+            self.out("option name SyzygyPath type string default")
             self.out("uciok")
         elif command == "isready":
             self.out("readyok")
@@ -465,6 +547,9 @@ class UCIEngine:
             self.cancel_search()
             with self.lock:
                 self.closed = True
+            if self.tablebase is not None:
+                self.tablebase.close()
+                self.tablebase = None
             return False
         else:
             self.info(f"Comando desconhecido: {command}")
