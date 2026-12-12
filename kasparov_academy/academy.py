@@ -11,6 +11,7 @@ import json
 import os
 import re
 import subprocess
+import shutil
 import sys
 import threading
 import time
@@ -27,7 +28,7 @@ DATASET_DIR = ROOT / "datasets" / "kasparov"
 MODEL_DIR = ROOT / "models"
 RUNTIME_DIR = ROOT / "runtime"
 STATUS_FILE = RUNTIME_DIR / "training_status.json"
-MODEL_FILE = MODEL_DIR / "kasparov_policy.pt"
+MODEL_FILE = MODEL_DIR / "kasparov_policy.pt"  # legado; novos experimentos usam arquivos próprios
 TRAINING_PROCESS: subprocess.Popen | None = None
 PROCESS_LOCK = threading.Lock()
 
@@ -318,6 +319,8 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
     best_accuracy = -1.0
     history = []
     ensure_dirs()
+    experiment_stamp = time.strftime("%Y%m%d_%H%M%S")
+    model_file = MODEL_DIR / f"kasparov_policy_exp_{experiment_stamp}.pt"
     status = {"state": "running", "epoch": 0, "epochs": epochs, "message": "Iniciando treinamento CPU"}
     STATUS_FILE.write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -366,7 +369,7 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
                 "epoch": epoch,
                 "training_rows": len(train_records),
                 "validation_rows": len(val_records),
-            }, MODEL_FILE)
+            }, model_file)
         status = {
             "state": "running", "epoch": epoch, "epochs": epochs,
             "latest": row, "best_validation_accuracy": best_accuracy,
@@ -378,14 +381,14 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
     result = {
         "state": "completed", "epochs": epochs, "history": history,
         "best_validation_accuracy": best_accuracy,
-        "model": str(MODEL_FILE), "device": "CPU",
+        "model": str(model_file), "device": "CPU",
         "training_positions": len(train_records), "validation_positions": len(val_records),
     }
     (RUNTIME_DIR / "training_metrics.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     STATUS_FILE.write_text(json.dumps({
         "state": "completed", "epoch": epochs, "epochs": epochs,
         "best_validation_accuracy": best_accuracy,
-        "model": str(MODEL_FILE), "message": "Treinamento concluído",
+        "model": str(model_file), "message": "Treinamento concluído",
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     return result
 
@@ -431,12 +434,25 @@ button.secondary{background:var(--panel2);color:var(--text);border:1px solid var
 <div class="actions"><button onclick="prepare()">Preparar dataset Kasparov</button><button class="secondary" onclick="showManifest()">Ver manifesto</button></div>
 </section>
 <section class="card section">
-<h2>3. Treinamento local (CPU)</h2>
-<div class="actions"><button onclick="train()">Iniciar treinamento · 20 épocas</button><button class="secondary" onclick="status()">Atualizar status</button></div>
+<h2>3. Gerenciador de redes</h2>
+<p>As redes treinadas aparecem aqui. Cada novo treinamento gera um checkpoint separado; a rede anterior não é sobrescrita.</p>
+<div class="actions"><button class="secondary" onclick="loadModels()">Atualizar lista de redes</button></div>
+<div class="status section" id="models">Carregando redes...</div>
+</section>
+<section class="card section">
+<h2>4. Treinamento de uma rede nova</h2>
+<div class="actions"><button onclick="train()">Criar rede do zero e treinar · 20 épocas</button><button class="secondary" onclick="status()">Atualizar status</button></div>
 <div class="status section" id="status">Aguardando. Prepare o dataset antes de treinar.</div>
 </section>
 <section class="card section">
-<h2>4. Aprenda o pipeline</h2>
+<h2>5. Limpeza de experimento</h2>
+<p>Limpa os datasets preparados, manifesto, métricas e estado do treinamento. Os PGNs originais nunca são apagados.</p>
+<label class="small"><input type="checkbox" id="deleteModels" style="min-width:0;flex:0"> Também apagar todos os checkpoints de redes (incluindo a rede antiga)</label>
+<div class="actions section"><button class="secondary" onclick="resetExperiment()">Limpar experimento para começar novamente</button></div>
+<div class="small">A exclusão dos modelos exige marcar a opção e confirmar. Sem marcar, os pesos existentes são preservados.</div>
+</section>
+<section class="card section">
+<h2>6. Aprenda o pipeline</h2>
 <div class="small">
 <b>PGN → filtro de jogador → FEN + lance UCI → tensores 18×8×8 → CNN → checkpoint PyTorch.</b><br>
 O modelo aprende imitação de lances, não avaliação de posições nem Elo. O checkpoint gerado é experimental e não é compatível diretamente com LC0. O pipeline Maia original continua separado.
@@ -451,7 +467,10 @@ async function prepare(){ $('status').textContent='Preparando os arquivos JSONL.
 async function train(){try{const r=await fetch('/api/train',{method:'POST'});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=d.message;setTimeout(status,1500)}catch(e){$('status').textContent='Erro: '+e.message}}
 async function status(){try{const r=await fetch('/api/status');const d=await r.json();$('status').textContent=JSON.stringify(d,null,2)}catch(e){$('status').textContent=e.message}}
 async function showManifest(){try{const r=await fetch('/api/manifest');const d=await r.json();$('status').textContent=JSON.stringify(d,null,2)}catch(e){$('status').textContent=e.message}}
+async function loadModels(){try{const r=await fetch('/api/models');const d=await r.json();if(!r.ok)throw Error(d.error);$('models').textContent=d.models.length?d.models.map(m=>m.name+'  |  '+m.size_mb+' MB  |  '+m.modified).join('\\n'):'Nenhum checkpoint encontrado.'}catch(e){$('models').textContent='Erro: '+e.message}}
+async function resetExperiment(){const deleteModels=$('deleteModels').checked;const message=deleteModels?'Isso apagará datasets, métricas E TODOS os checkpoints de redes. Os PGNs originais serão preservados. Continuar?':'Isso apagará datasets preparados e métricas, mas preservará todos os checkpoints e PGNs. Continuar?';if(!confirm(message))return;try{const r=await fetch('/api/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({delete_models:deleteModels})});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=d.message;await loadModels()}catch(e){$('status').textContent='Erro: '+e.message}}
 status();
+loadModels();
 </script></body></html>
 """
 
@@ -501,6 +520,43 @@ def create_app():
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             return jsonify({"message": f"Treinamento iniciado em CPU. PID: {TRAINING_PROCESS.pid}. Consulte Atualizar status."})
+
+    @app.get("/api/models")
+    def api_models():
+        ensure_dirs()
+        models = []
+        for path in sorted(MODEL_DIR.glob("*"), key=lambda item: item.stat().st_mtime, reverse=True):
+            if path.is_file() and path.suffix.lower() in (".pt", ".pth", ".ckpt"):
+                stat = path.stat()
+                models.append({
+                    "name": path.name,
+                    "size_mb": round(stat.st_size / (1024 * 1024), 2),
+                    "modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
+                })
+        return jsonify({"models": models})
+
+    @app.post("/api/reset")
+    def api_reset():
+        global TRAINING_PROCESS
+        payload = request.get_json(silent=True) or {}
+        delete_models = bool(payload.get("delete_models", False))
+        with PROCESS_LOCK:
+            if TRAINING_PROCESS is not None and TRAINING_PROCESS.poll() is None:
+                return jsonify({"error": "Não é possível limpar enquanto há treinamento em execução."}), 409
+        for folder in (DATASET_DIR, RUNTIME_DIR):
+            if folder.exists():
+                shutil.rmtree(folder)
+            folder.mkdir(parents=True, exist_ok=True)
+        if delete_models:
+            for path in MODEL_DIR.iterdir():
+                if path.is_file() and path.suffix.lower() in (".pt", ".pth", ".ckpt"):
+                    path.unlink()
+        return jsonify({
+            "state": "reset",
+            "models_deleted": delete_models,
+            "message": "Experimento limpo. PGNs originais preservados. " +
+                       ("Todos os checkpoints foram apagados." if delete_models else "Modelos existentes preservados.")
+        })
 
     @app.get("/api/status")
     def api_status():
