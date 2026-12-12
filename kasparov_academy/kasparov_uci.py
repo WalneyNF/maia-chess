@@ -64,7 +64,12 @@ def parse_position(tokens: list[str]) -> chess.Board:
         raise ValueError("Comando position incompleto.")
     if tokens[0] == "startpos":
         board = chess.Board()
-        rest = tokens[1:]
+        if len(tokens) == 1:
+            rest = []
+        elif tokens[1] == "moves":
+            rest = tokens[2:]
+        else:
+            raise ValueError("Após startpos, esperado 'moves' seguido dos lances.")
     elif tokens[0] == "fen":
         try:
             marker = tokens.index("moves")
