@@ -19,6 +19,7 @@ from typing import Any
 
 import chess
 import chess.pgn
+import training_lab
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_SOURCE = r"D:\engines\partidas\kasparov"
@@ -28,6 +29,7 @@ MODEL_DIR = ROOT / "models"
 RUNTIME_DIR = ROOT / "runtime"
 STATUS_FILE = RUNTIME_DIR / "training_status.json"
 MODEL_FILE = MODEL_DIR / "kasparov_policy.pt"
+EXPERIMENT_DB = RUNTIME_DIR / "experiments.sqlite3"
 TRAINING_PROCESS: subprocess.Popen | None = None
 PROCESS_LOCK = threading.Lock()
 
@@ -316,12 +318,30 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=1e-4)
     criterion = nn.CrossEntropyLoss()
     best_accuracy = -1.0
+    best_loss = float("inf")
+    best_epoch = None
     history = []
     ensure_dirs()
-    status = {"state": "running", "epoch": 0, "epochs": epochs, "message": "Iniciando treinamento CPU"}
+    experiment_config = {
+        "architecture": "KasparovPolicyCNN-18x8x8",
+        "input_channels": 18, "policy_size": 4096,
+        "epochs": epochs, "batch_size": batch_size, "threads": threads,
+        "learning_rate": learning_rate, "optimizer": "AdamW",
+        "weight_decay": 1e-4, "loss": "CrossEntropyLoss",
+        "seed": 42, "device": "CPU",
+        "training_positions": len(train_records),
+        "validation_positions": len(val_records),
+    }
+    experiment_id = training_lab.start_experiment(
+        EXPERIMENT_DB, experiment_config, DATASET_DIR / "manifest.json"
+    )
+    status = {"state": "running", "epoch": 0, "epochs": epochs,
+              "experiment_id": experiment_id,
+              "message": "Iniciando treinamento CPU"}
     STATUS_FILE.write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
 
     for epoch in range(1, epochs + 1):
+        epoch_started = time.perf_counter()
         model.train()
         loss_sum = correct = seen = 0
         for features, targets in train_loader:
@@ -354,8 +374,16 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
             "validation_accuracy": round(val_accuracy, 6),
         }
         history.append(row)
+        elapsed = time.perf_counter() - epoch_started
+        model_stats = training_lab.collect_model_stats(model)
+        training_lab.record_epoch(
+            EXPERIMENT_DB, experiment_id, row, elapsed,
+            len(train_records) + len(val_records), learning_rate, model_stats
+        )
         if val_accuracy > best_accuracy:
             best_accuracy = val_accuracy
+            best_loss = val_loss
+            best_epoch = epoch
             torch.save({
                 "model_state_dict": model.state_dict(),
                 "architecture": "KasparovPolicyCNN-18x8x8",
@@ -363,21 +391,34 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
                 "policy_size": 4096,
                 "trained_on": "Kasparov-to-move positions",
                 "best_validation_accuracy": best_accuracy,
+                "best_validation_loss": best_loss,
+                "experiment_id": experiment_id,
                 "epoch": epoch,
                 "training_rows": len(train_records),
                 "validation_rows": len(val_records),
+                "training_config": experiment_config,
             }, MODEL_FILE)
         status = {
             "state": "running", "epoch": epoch, "epochs": epochs,
             "latest": row, "best_validation_accuracy": best_accuracy,
+            "best_validation_loss": best_loss, "best_epoch": best_epoch,
+            "experiment_id": experiment_id,
+            "diagnostics": training_lab.experiment_detail(EXPERIMENT_DB, experiment_id)["diagnostics"],
             "message": f"Época {epoch}/{epochs}",
         }
         STATUS_FILE.write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(row, ensure_ascii=False), flush=True)
 
+    training_lab.finish_experiment(
+        EXPERIMENT_DB, experiment_id, "completed", best_epoch,
+        best_accuracy, best_loss, str(MODEL_FILE)
+    )
     result = {
-        "state": "completed", "epochs": epochs, "history": history,
+        "state": "completed", "experiment_id": experiment_id,
+        "epochs": epochs, "history": history,
         "best_validation_accuracy": best_accuracy,
+        "best_validation_loss": best_loss, "best_epoch": best_epoch,
+        "experiment_config": experiment_config,
         "model": str(MODEL_FILE), "device": "CPU",
         "training_positions": len(train_records), "validation_positions": len(val_records),
     }
@@ -385,6 +426,8 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
     STATUS_FILE.write_text(json.dumps({
         "state": "completed", "epoch": epochs, "epochs": epochs,
         "best_validation_accuracy": best_accuracy,
+        "best_validation_loss": best_loss, "best_epoch": best_epoch,
+        "experiment_id": experiment_id,
         "model": str(MODEL_FILE), "message": "Treinamento concluído",
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     return result
@@ -512,6 +555,21 @@ def create_app():
         with PROCESS_LOCK:
             running = TRAINING_PROCESS is not None and TRAINING_PROCESS.poll() is None
         return jsonify({"state": "running" if running else "idle", "message": "Nenhum status de treinamento registrado."})
+
+    @app.get("/api/experiments")
+    def api_experiments():
+        return jsonify(training_lab.list_experiments(EXPERIMENT_DB))
+
+    @app.get("/api/experiment/<experiment_id>")
+    def api_experiment(experiment_id: str):
+        detail = training_lab.experiment_detail(EXPERIMENT_DB, experiment_id)
+        if detail is None:
+            return jsonify({"error": "Experimento não encontrado."}), 404
+        return jsonify(detail)
+
+    @app.get("/api/metric-explanations/<metric>")
+    def api_metric_explanation(metric: str):
+        return jsonify(training_lab.explain_metric(metric))
 
     @app.get("/api/manifest")
     def api_manifest():
