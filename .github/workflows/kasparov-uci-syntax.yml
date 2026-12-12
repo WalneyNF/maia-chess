@@ -1,7 +1,7 @@
 name: Kasparov UCI syntax check
 on:
   push:
-    branches: [ feature/kasparov-real-search-uci ]
+    branches: [ feature/kasparov-real-search-uci, feature/kasparov-uci-professional ]
     paths:
       - 'kasparov_academy/kasparov_uci.py'
       - 'kasparov_academy/test_kasparov_uci.py'
