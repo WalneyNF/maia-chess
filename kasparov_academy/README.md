@@ -182,3 +182,26 @@ models/
 ### Limitações desta primeira integração
 
 Esta entrega não implementa ainda Top-5, máscara de lances legais, avaliação de força por partidas, Grad-CAM, visualização 3D, edição de hiperparâmetros pela interface, retomada de checkpoint ou comparação visual lado a lado. Esses recursos devem ser implementados em etapas e validados com os dados reais. O pipeline atual continua sendo uma CNN de imitação de lances.
+
+## Usar o checkpoint como jogador experimental (UCI)
+
+A versão `models/kasparov_policy.pt` pode ser carregada pelo adaptador `kasparov_uci.py`. Ele reconstrói exatamente a CNN usada no treino e escolhe somente entre lances legais.
+
+1. Preserve o checkpoint existente em `models\\kasparov_policy.pt`.
+2. Execute `run_kasparov_uci.bat` para iniciar o processo UCI no terminal.
+3. No Arena, configure o programa como `.venv\\Scripts\\python.exe`, os parâmetros como `kasparov_uci.py --weights models\\kasparov_policy.pt --threads 2` e o diretório de trabalho como `kasparov_academy`.
+4. O motor responde a `uci`, `isready`, `position` e `go`.
+
+**Limitações:** é uma política de um passo, sem busca e sem rede de valor. O alvo atual codifica origem/destino, mas não o tipo da peça promovida. Em promoções, o adaptador prefere dama. É um protótipo de inferência, não um motor competitivo.
+
+### Como melhorar cientificamente
+
+- Aumentar a variedade e quantidade de partidas; preservar os PGNs originais.
+- Manter a divisão por partida, nunca por posição individual da mesma partida.
+- Preservar `test.jsonl` sem usá-lo para escolher hiperparâmetros.
+- Medir Top-1, Top-3 e Top-5 considerando apenas lances legais.
+- Codificar explicitamente as quatro promoções na próxima versão da política.
+- Comparar checkpoints em partidas com cores alternadas e controles de tempo fixos.
+- Só estimar Elo após torneio com amostra suficiente e condições controladas.
+
+A acurácia mede imitação do lance anotado; não é Elo nem probabilidade de vitória. Este checkpoint é incompatível com os pesos `.pb.gz` do Maia/LC0.
