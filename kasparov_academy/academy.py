@@ -285,7 +285,14 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
             return len(self.rows)
         def __getitem__(self, index):
             row = self.rows[index]
-            return board_to_tensor(row["fen"]), torch.tensor(move_index(row["uci"]), dtype=torch.long)
+            board = chess.Board(row["fen"])
+            legal_mask = torch.zeros(4096, dtype=torch.bool)
+            for legal_move in board.legal_moves:
+                legal_mask[move_index(legal_move.uci())] = True
+            target = torch.tensor(move_index(row["uci"]), dtype=torch.long)
+            if not bool(legal_mask[target]):
+                raise ValueError(f"Lance alvo ilegal no dataset: {row['uci']} / {row['fen']}")
+            return board_to_tensor(row["fen"]), target, legal_mask
 
     class ResidualBlock(nn.Module):
         def __init__(self, channels):
@@ -344,9 +351,11 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
         epoch_started = time.perf_counter()
         model.train()
         loss_sum = correct = seen = 0
-        for features, targets in train_loader:
+        for features, targets, legal_masks in train_loader:
             optimizer.zero_grad(set_to_none=True)
             logits = model(features)
+            # Normalize the policy only over legal moves in each position.
+            logits = logits.masked_fill(~legal_masks, torch.finfo(logits.dtype).min)
             loss = criterion(logits, targets)
             loss.backward()
             optimizer.step()
@@ -359,8 +368,9 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
         model.eval()
         val_loss_sum = val_correct = val_seen = 0
         with torch.no_grad():
-            for features, targets in val_loader:
+            for features, targets, legal_masks in val_loader:
                 logits = model(features)
+                logits = logits.masked_fill(~legal_masks, torch.finfo(logits.dtype).min)
                 loss = criterion(logits, targets)
                 val_loss_sum += float(loss.item()) * len(targets)
                 val_correct += int((logits.argmax(dim=1) == targets).sum().item())
