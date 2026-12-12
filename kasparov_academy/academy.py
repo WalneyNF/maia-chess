@@ -226,9 +226,9 @@ def prepare_dataset(source: Path) -> dict[str, Any]:
     return manifest
 
 
-def board_to_tensor(fen: str):
+def board_to_tensor(position: str | chess.Board):
     import torch
-    board = chess.Board(fen)
+    board = position if isinstance(position, chess.Board) else chess.Board(position)
     tensor = torch.zeros((18, 8, 8), dtype=torch.float32)
     for square, piece in board.piece_map().items():
         row, col = 7 - chess.square_rank(square), chess.square_file(square)
