@@ -180,11 +180,22 @@ class Searcher:
                         advance=chess.square_rank(sq) if color==chess.WHITE else 7-chess.square_rank(sq)
                         score += sign*advance*self.engine.pawn_structure_weight//2
         if self.engine.use_king_safety:
-            for color, sign in ((chess.WHITE,1),(chess.BLACK,-1)):
-                king=board.king(color)
-                if king is not None:
-                    attackers=len(board.attackers(not color,king))
-                    score -= sign*attackers*self.engine.king_safety_weight
+            for color, sign in ((chess.WHITE, 1), (chess.BLACK, -1)):
+                king = board.king(color)
+                if king is None:
+                    continue
+                # Avalia a pressão sobre a casa do rei e sua vizinhança.
+                # O limite por casa evita que uma única casa superataque a
+                # avaliação e mantém o custo previsível durante a busca.
+                king_zone = chess.SquareSet(
+                    chess.BB_KING_ATTACKS[king] | chess.BB_SQUARES[king]
+                )
+                pressure = 0
+                for zone_square in king_zone:
+                    pressure += min(
+                        2, len(board.attackers(not color, zone_square))
+                    )
+                score -= sign * pressure * self.engine.king_safety_weight
         if self.engine.use_mobility:
             other=board.copy(stack=False)
             other.turn=not board.turn
@@ -237,27 +248,47 @@ class Searcher:
         return sorted(moves,key=key,reverse=True)
 
     def qsearch(self, board, alpha, beta, ply, qdepth):
-        self.check(ply); self.nodes+=1; self.seldepth=max(self.seldepth,ply)
-        terminal=self.terminal(board,ply)
-        if terminal is not None: return terminal
-        tb_score=self.engine.probe_tablebase(board)
-        if tb_score is not None: return tb_score
-        check=board.is_check()
-        stand=self.evaluate(board)
-        if not check:
-            if stand>=beta: return beta
-            alpha=max(alpha,stand)
-            if qdepth<=0: return alpha
-            moves=[m for m in board.legal_moves if board.is_capture(m) or m.promotion]
+        self.check(ply)
+        self.nodes += 1
+        self.seldepth = max(self.seldepth, ply)
+
+        terminal = self.terminal(board, ply)
+        if terminal is not None:
+            return terminal
+
+        tb_score = self.engine.probe_tablebase(board)
+        if tb_score is not None:
+            return tb_score
+
+        in_check = board.is_check()
+        if in_check:
+            # Nunca usar stand-pat em xeque: o lado precisa responder com
+            # um lance legal. A extensão continua até sair do xeque ou
+            # alcançar uma posição terminal/repetida.
+            moves = list(board.legal_moves)
         else:
-            moves=list(board.legal_moves)
-            if qdepth<=-2: return stand
-        for move in self.ordered(board,moves,ply=ply):
+            stand_pat = self.evaluate(board)
+            if stand_pat >= beta:
+                return beta
+            alpha = max(alpha, stand_pat)
+            if qdepth <= 0:
+                return alpha
+            moves = [
+                move for move in board.legal_moves
+                if board.is_capture(move) or move.promotion
+            ]
+
+        for move in self.ordered(board, moves, ply=ply):
             board.push(move)
-            try: score=-self.qsearch(board,-beta,-alpha,ply+1,qdepth-1)
-            finally: board.pop()
-            if score>=beta: return beta
-            alpha=max(alpha,score)
+            try:
+                score = -self.qsearch(
+                    board, -beta, -alpha, ply + 1, qdepth - 1
+                )
+            finally:
+                board.pop()
+            if score >= beta:
+                return beta
+            alpha = max(alpha, score)
         return alpha
 
     def search(self, board, depth, alpha, beta, ply):
@@ -309,27 +340,59 @@ class Searcher:
         return best,bestpv
 
     def run(self, root_moves):
-        bestmove=root_moves[0]
-        for depth in range(1,self.depth+1):
+        bestmove = root_moves[0]
+        for depth in range(1, self.depth + 1):
             try:
                 self.check(0)
-                scored=[]
-                ordered=self.ordered(self.board,root_moves,bestmove.uci(),0)
-                for move in ordered:
+                scored = []
+                ordered = self.ordered(self.board, root_moves, bestmove.uci(), 0)
+                root_alpha = -self.MATE
+                for index, move in enumerate(ordered):
                     self.check(0)
                     self.board.push(move)
-                    try: score,pv=self.search(self.board,depth-1,-self.MATE,self.MATE,1); score=-score
-                    finally: self.board.pop()
-                    scored.append((score,move,[move]+pv))
-                scored.sort(key=lambda item:item[0],reverse=True)
+                    try:
+                        if index == 0:
+                            score, pv = self.search(
+                                self.board, depth - 1, -self.MATE,
+                                -root_alpha, 1
+                            )
+                            score = -score
+                        else:
+                            # PVS na raiz: primeiro testa com janela nula;
+                            # reabre a janela somente se o lance superar alpha.
+                            score, pv = self.search(
+                                self.board, depth - 1, -root_alpha - 1,
+                                -root_alpha, 1
+                            )
+                            score = -score
+                            if root_alpha < score < self.MATE:
+                                score, pv = self.search(
+                                    self.board, depth - 1, -self.MATE,
+                                    -root_alpha, 1
+                                )
+                                score = -score
+                    finally:
+                        self.board.pop()
+                    scored.append((score, move, [move] + pv))
+                    root_alpha = max(root_alpha, score)
+
+                scored.sort(key=lambda item: item[0], reverse=True)
             except SearchStopped:
                 break
+
             if scored:
-                bestmove=scored[0][1]
-                elapsed=max(.001,time.monotonic()-self.started)
-                for index,(score,move,pv) in enumerate(scored[:self.engine.multipv],1):
-                    pvtext=" ".join(m.uci() for m in pv)
-                    self.engine.out(f"info depth {depth} seldepth {self.seldepth} multipv {index} score cp {score} nodes {self.nodes} nps {int(self.nodes/elapsed)} time {int(elapsed*1000)} pv {pvtext}")
+                bestmove = scored[0][1]
+                elapsed = max(0.001, time.monotonic() - self.started)
+                for index, (score, move, pv) in enumerate(
+                    scored[:self.engine.multipv], 1
+                ):
+                    pvtext = " ".join(move.uci() for move in pv)
+                    self.engine.out(
+                        f"info depth {depth} seldepth {self.seldepth} "
+                        f"multipv {index} score cp {score} nodes {self.nodes} "
+                        f"nps {int(self.nodes / elapsed)} "
+                        f"time {int(elapsed * 1000)} pv {pvtext}"
+                    )
         return bestmove
 
 
@@ -354,7 +417,7 @@ class UCIEngine:
         self.use_material = True
         self.use_positional = True
         self.use_mobility = False
-        self.use_king_safety = False
+        self.use_king_safety = True
         self.use_pawn_structure = True
         self.mobility_weight = 2
         self.king_safety_weight = 12
@@ -616,7 +679,7 @@ class UCIEngine:
             self.out("option name Use Material Evaluation type check default true")
             self.out("option name Use Positional Evaluation type check default true")
             self.out("option name Use Mobility Evaluation type check default false")
-            self.out("option name Use King Safety Evaluation type check default false")
+            self.out("option name Use King Safety Evaluation type check default true")
             self.out("option name Use Pawn Structure Evaluation type check default true")
             self.out("option name Mobility Weight type spin default 2 min 0 max 20")
             self.out("option name King Safety Weight type spin default 12 min 0 max 100")
