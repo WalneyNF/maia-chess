@@ -214,3 +214,47 @@ Depois de preparar o dataset e treinar, execute `evaluate_policy.bat`. O script 
 ### Máscara de lances legais no treinamento
 
 Os novos experimentos agora aplicam uma máscara de legalidade antes da CrossEntropyLoss: logits de movimentos ilegais são excluídos da distribuição de cada posição. A acurácia registrada nos novos treinos passa a ser calculada entre os lances legais. Checkpoints anteriores continuam carregáveis, pois a arquitetura e os nomes dos parâmetros não mudaram; para obter o benefício da nova função de perda, inicie um novo experimento.
+
+
+## WMK Kasparov Academy Search — busca real (branch experimental)
+
+A evolução feature/kasparov-real-search-uci substitui a seleção de um único lance pela busca:
+- Iterative Deepening (profundidade 1 até o limite configurado).
+- Negamax com poda Alpha-Beta.
+- Quiescence Search para estender sequências táticas de capturas.
+- Tabela de transposição limitada pela opção Hash.
+- Ordenação de lances: capturas/promoções e pontuação da CNN.
+- Avaliação heurística em centipawns: material, avanço de peões, centralização e par de bispos.
+- Limites UCI: go depth, go movetime, go nodes, relógios wtime/btime e go infinite; stop devolve o último resultado completo.
+
+### Opções UCI disponíveis
+
+| Opção | Padrão | Faixa |
+|---|---:|---:|
+| Threads | 2 | 1–16 |
+| Hash | 64 MB | 1–2048 MB |
+| Search Depth | 8 plies | 1–64 |
+| Quiescence Depth | 6 | 0–16 |
+| Use Neural Policy | true | true/false |
+
+Threads configura o número de threads internas do PyTorch. A busca Alpha-Beta desta versão ainda é single-thread; não significa que a árvore de busca usa múltiplas threads.
+
+### Configuração inicial sugerida no Arena
+
+Comece com Threads=2, Hash=64, Search Depth=6 ou 8, Quiescence Depth=6 e Use Neural Policy=true. Depois compare com Use Neural Policy=false para descobrir se a ordenação neural está ajudando ou atrasando a busca no seu computador.
+
+### Limitações técnicas conhecidas
+
+- O checkpoint kasparov_policy.pt permanece intacto e é carregado com a arquitetura original. Nenhum novo treinamento é exigido.
+- A CNN continua sendo somente uma Policy Head: sugere ordenação de lances, não avalia diretamente quem está melhor.
+- A avaliação das folhas é heurística e ainda não equivale à avaliação de um motor moderno.
+- A opção Hash controla o limite aproximado de entradas da tabela, não reserva uma região de memória binária idêntica à implementação de engines C++.
+- A busca é single-thread; Threads não paraleliza Alpha-Beta.
+- A codificação original da rede não distingue as quatro promoções; a busca legal continua considerando os movimentos legais, mas a pontuação neural de promoções com mesma origem/destino coincide.
+- Esta versão precisa ser validada em partidas e torneios. Depth maior aumenta o trabalho de busca, mas não garante por si só uma força específica nem Elo conhecido.
+
+### Teste manual UCI
+
+No terminal da pasta kasparov_academy, envie os comandos: uci; isready; setoption name Search Depth value 6; setoption name Hash value 64; setoption name Quiescence Depth value 6; position startpos; go depth 4.
+
+A saída deve apresentar linhas info depth 1, info depth 2 etc., com score, nodes, nps, time e pv, finalizando com bestmove. Para parar uma busca longa, envie stop.

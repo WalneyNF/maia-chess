@@ -1,0 +1,21 @@
+name: Kasparov UCI syntax check
+on:
+  push:
+    branches: [ feature/kasparov-real-search-uci ]
+    paths:
+      - 'kasparov_academy/kasparov_uci.py'
+      - '.github/workflows/kasparov-uci-syntax.yml'
+  pull_request:
+    paths:
+      - 'kasparov_academy/kasparov_uci.py'
+      - '.github/workflows/kasparov-uci-syntax.yml'
+jobs:
+  compile:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile UCI source
+        run: python -m py_compile kasparov_academy/kasparov_uci.py
