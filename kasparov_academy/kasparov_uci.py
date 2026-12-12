@@ -61,6 +61,25 @@ def move_index(move: chess.Move) -> int:
     return move.from_square * 64 + move.to_square
 
 
+def is_passed_pawn(board: chess.Board, square: chess.Square) -> bool:
+    """Retorna True se não existe peão adversário à frente nas colunas adjacentes."""
+    piece = board.piece_at(square)
+    if piece is None or piece.piece_type != chess.PAWN:
+        return False
+    file_ = chess.square_file(square)
+    rank = chess.square_rank(square)
+    enemy_pawns = board.pieces(chess.PAWN, not piece.color)
+    for enemy_square in enemy_pawns:
+        enemy_file = chess.square_file(enemy_square)
+        enemy_rank = chess.square_rank(enemy_square)
+        if abs(enemy_file - file_) <= 1:
+            if piece.color == chess.WHITE and enemy_rank > rank:
+                return False
+            if piece.color == chess.BLACK and enemy_rank < rank:
+                return False
+    return True
+
+
 def parse_position(tokens: list[str]) -> chess.Board:
     if not tokens:
         raise ValueError("Comando position incompleto.")
@@ -157,7 +176,7 @@ class Searcher:
                     file_no=chess.square_file(sq)
                     if not any(abs(file_no-other)<=1 for other in files if other!=file_no):
                         score -= sign*self.engine.pawn_structure_weight
-                    if board.is_passed_pawn(sq):
+                    if is_passed_pawn(board,sq):
                         advance=chess.square_rank(sq) if color==chess.WHITE else 7-chess.square_rank(sq)
                         score += sign*advance*self.engine.pawn_structure_weight//2
         if self.engine.use_king_safety:
@@ -486,6 +505,8 @@ class UCIEngine:
         lower=[t.lower() for t in tokens]
         try:
             at=lower.index("value"); name=" ".join(tokens[1:at]).strip().lower(); value=" ".join(tokens[at+1:]).strip()
+            if name == "multipv":
+                name = "multi pv"
         except ValueError:
             name=" ".join(tokens[1:]).strip().lower(); value=""
         try:
