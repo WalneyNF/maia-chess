@@ -80,12 +80,13 @@ def game_identifier(path: Path, index: int, headers: Any) -> str:
 
 def normalize_filters(filters: dict[str, Any] | None) -> dict[str, Any]:
     filters = filters or {}
-    players = filters.get("players", "")
-    if isinstance(players, list):
-        players = ",".join(str(x) for x in players)
+    players = filters.get("players", [])
+    if isinstance(players, str):
+        players = [p.strip() for p in players.split(",") if p.strip()]
     return {
-        "players": [p.strip().casefold() for p in str(players).split(",") if p.strip()],
-        "player_mode": str(filters.get("player_mode", "either")).lower(),
+        "players": [str(p).strip().casefold() for p in players if str(p).strip()],
+        "player_side": str(filters.get("player_side", "either")).lower(),
+        "player_logic": str(filters.get("player_logic", "any")).lower(),
         "result": str(filters.get("result", "any")),
         "date_from": str(filters.get("date_from", "")).strip(),
         "date_to": str(filters.get("date_to", "")).strip(),
@@ -97,11 +98,19 @@ def game_matches(headers: Any, filters: dict[str, Any] | None, ply_count: int | 
     f = normalize_filters(filters)
     white, black = headers.get("White", ""), headers.get("Black", "")
     if f["players"]:
-        names = [white.casefold(), black.casefold()]
-        hits = [any(term in name for term in f["players"]) for name in names]
-        if f["player_mode"] == "both" and not all(hits):
-            return False
-        if f["player_mode"] != "both" and not any(hits):
+        white_match = white.strip().casefold() in f["players"]
+        black_match = black.strip().casefold() in f["players"]
+        side = f["player_side"]
+        if side == "white":
+            candidates = [white_match]
+        elif side == "black":
+            candidates = [black_match]
+        else:
+            candidates = [white_match, black_match]
+        if f["player_logic"] == "all":
+            if not all(candidates):
+                return False
+        elif not any(candidates):
             return False
     result = headers.get("Result", "*")
     if f["result"] != "any" and result != f["result"]:
@@ -223,7 +232,7 @@ def inspect_collection(source: Path, filters: dict[str, Any] | None = None, prog
     result_data = {
         "source": str(source), "files": len(files), "games": total_games,
         "matched_games": matched_games, "positions": positions, "invalid_games": invalid_games,
-        "players": [{"name": name, **stats} for name, stats in sorted(player_stats.items(), key=lambda item: (-item[1]["played"], item[0]))[:100]],
+        "players": [{"name": name, **stats} for name, stats in sorted(player_stats.items(), key=lambda item: (-item[1]["played"], item[0]))],
         "results": results,
         "years": [{"year": year, "games": count} for year, count in sorted(years.items())],
         "openings": sorted(openings.values(), key=lambda row: (-row["games"], row["eco"], row["name"]))[:30],
@@ -578,8 +587,20 @@ button.secondary{background:var(--panel2);color:var(--text);border:1px solid var
 <section class="card section">
 <h2>2. Filtros avançados (todos opcionais)</h2>
 <p class="small">Por padrão, sem preencher filtros, todas as partidas são importadas. Os filtros são aplicados somente quando você clicar em preparar dataset.</p>
-<div class="field"><label class="small" style="flex:1">Jogadores (trecho do nome, separados por vírgula)<input id="players" placeholder="Ex.: Kasparov, Karpov, Anand"></label>
-<label class="small" style="flex:1">Correspondência<select id="playerMode"><option value="either">Qualquer um dos jogadores</option><option value="both">Os dois jogadores</option></select></label></div>
+<div class="field">
+<label class="small" style="flex:1">Localizar jogador<input id="playerSearch" placeholder="Digite para filtrar a lista..." oninput="filterPlayerOptions()"></label>
+<label class="small" style="flex:1">Lado do jogador<select id="playerSide"><option value="either">Brancas ou pretas</option><option value="white">Somente brancas</option><option value="black">Somente pretas</option></select></label>
+</div>
+<div class="field section">
+<label class="small" style="flex:1">Jogadores encontrados (use Ctrl ou Shift para selecionar vários)
+<select id="players" multiple size="8" style="width:100%;min-width:280px;background:#10101a;border:1px solid var(--line);color:var(--text);padding:10px;border-radius:8px"></select>
+</label>
+<div style="flex:1;min-width:220px">
+<div class="small" id="playerCount">A lista será carregada após analisar a coleção.</div>
+<label class="small">Combinação<select id="playerLogic"><option value="any">Qualquer jogador selecionado</option><option value="all">Todos os selecionados na mesma partida</option></select></label>
+<button class="secondary section" onclick="loadPlayers()">Atualizar lista de jogadores</button>
+</div>
+</div>
 <div class="field section">
 <label class="small" style="flex:1">Resultado<select id="result"><option value="any">Qualquer resultado</option><option value="1-0">Brancas venceram (1-0)</option><option value="0-1">Pretas venceram (0-1)</option><option value="1/2-1/2">Empate</option><option value="*">Não finalizada (*)</option></select></label>
 <label class="small" style="flex:1">Data inicial (ano)<input id="dateFrom" placeholder="Ex.: 1985" maxlength="4"></label>
@@ -625,8 +646,10 @@ O modelo aprende imitação de lances, não avaliação de posições nem Elo. O
 </main>
 <script>
 const $=id=>document.getElementById(id);
-function filters(){return {players:$('players').value,player_mode:$('playerMode').value,result:$('result').value,date_from:$('dateFrom').value,date_to:$('dateTo').value,min_plies:Number($('minPlies').value||0)}}
-function clearFilters(){$('players').value='';$('playerMode').value='either';$('result').value='any';$('dateFrom').value='';$('dateTo').value='';$('minPlies').value='0'}
+function filters(){return {players:Array.from($('players').selectedOptions).map(o=>o.value),player_side:$('playerSide').value,player_logic:$('playerLogic').value,result:$('result').value,date_from:$('dateFrom').value,date_to:$('dateTo').value,min_plies:Number($('minPlies').value||0)}}
+function clearFilters(){Array.from($('players').options).forEach(o=>o.selected=false);$('playerSearch').value='';filterPlayerOptions();$('playerSide').value='either';$('playerLogic').value='any';$('result').value='any';$('dateFrom').value='';$('dateTo').value='';$('minPlies').value='0'}
+function filterPlayerOptions(){const q=$('playerSearch').value.trim().toLocaleLowerCase();Array.from($('players').options).forEach(o=>{o.hidden=!!q&&!o.text.toLocaleLowerCase().includes(q)})}
+async function loadPlayers(){const box=$('players');$('playerCount').textContent='Lendo nomes dos jogadores nos PGNs...';try{const r=await fetch('/api/players',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:$('source').value})});const d=await r.json();if(!r.ok)throw Error(d.error);const selected=new Set(Array.from(box.selectedOptions).map(o=>o.value));box.innerHTML='';d.players.forEach(p=>{const o=document.createElement('option');o.value=p.name;o.textContent=p.name+' ('+p.games+')';o.selected=selected.has(p.name);box.appendChild(o)});filterPlayerOptions();$('playerCount').textContent=d.players.length+' jogadores encontrados. Selecione um ou vários.'}catch(e){$('playerCount').textContent='Erro ao carregar jogadores: '+e.message}}
 async function browse(){try{const r=await fetch('/api/browse',{method:'POST'});const d=await r.json();if(!r.ok)throw Error(d.error);if(d.path)$('source').value=d.path}catch(e){$('status').textContent='Não foi possível abrir o seletor: '+e.message}}
 async function analyze(){const source=$('source').value;$('analysisStatus').textContent='Solicitando análise estatística...';$('analysisBar').style.width='0%';try{const r=await fetch('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source})});const d=await r.json();if(!r.ok)throw Error(d.error);$('analysisStatus').textContent=d.message||'Análise iniciada.';pollAnalysis()}catch(e){$('analysisStatus').textContent='Erro: '+e.message}}
 async function pollAnalysis(){try{const r=await fetch('/api/analyze-status');const d=await r.json();$('analysisStatus').textContent=d.message||d.state;$('analysisBar').style.width=(d.percent||0)+'%';$('analysisProgress').textContent='Arquivo '+(d.file_number||0)+'/'+(d.files_total||0)+' · Partidas lidas: '+(d.games_read||0)+' · Inválidas: '+(d.invalid_games||0)+' · '+(d.percent||0)+'% · '+(d.elapsed_seconds||0)+'s';if(d.state==='running')setTimeout(pollAnalysis,700);else if(d.state==='completed'&&d.result)renderAnalysis(d.result);else if(d.state==='error')$('analysisStatus').textContent='Falha: '+d.error}catch(e){$('analysisStatus').textContent='Erro ao consultar progresso: '+e.message}}
@@ -671,6 +694,29 @@ def create_app():
             return jsonify({"path": selected or ""})
         except Exception as exc:
             return jsonify({"error": f"Seletor de pasta indisponível: {exc}"}), 500
+
+    @app.post("/api/players")
+    def api_players():
+        payload = request.get_json(silent=True) or {}
+        source = Path(payload.get("source") or DEFAULT_SOURCE).expanduser()
+        files = pgn_files(source)
+        if not files:
+            return jsonify({"error": f"Nenhum PGN encontrado em {source}"}), 404
+        counts: dict[str, int] = {}
+        try:
+            for file_path in files:
+                with file_path.open("r", encoding="utf-8-sig", errors="replace") as handle:
+                    while True:
+                        headers = chess.pgn.read_headers(handle)
+                        if headers is None:
+                            break
+                        for name in (headers.get("White", "").strip(), headers.get("Black", "").strip()):
+                            if name and name not in ("?", "Unknown"):
+                                counts[name] = counts.get(name, 0) + 1
+            players = [{"name": name, "games": count} for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0].casefold()))]
+            return jsonify({"players": players, "count": len(players), "files": len(files)})
+        except Exception as exc:
+            return jsonify({"error": f"Falha ao ler jogadores dos PGNs: {exc}"}), 500
 
     @app.post("/api/analyze")
     def api_analyze():
