@@ -148,7 +148,7 @@ class Searcher:
     def terminal(self, board, ply):
         if board.is_checkmate(): return -self.MATE+ply
         if board.is_stalemate() or board.is_insufficient_material() or board.can_claim_fifty_moves() or board.is_repetition(3):
-            return 0
+            return self.engine.draw_score
         return None
 
     def policy(self, board):
@@ -167,7 +167,7 @@ class Searcher:
         except Exception:
             return {}
 
-    def ordered(self, board, moves, ttmove=None):
+    def ordered(self, board, moves, ttmove=None, ply=0):
         ps=self.policy(board)
         def key(m):
             if ttmove and m.uci()==ttmove: return (2_000_000,0.0)
@@ -181,7 +181,7 @@ class Searcher:
                 tactical=1_000_000+victim_value*10-attacker_value
             if m.promotion: tactical+=900_000+self.VALUES[m.promotion]
             if not tactical and not board.is_capture(m):
-                killers=self.killers.get(0,[])  # root ordering has no ply context
+                killers=self.killers.get(ply,[])
                 if m.uci() in killers: tactical += 500_000
                 tactical += self.history.get((board.turn,m.from_square,m.to_square),0)
             return (tactical,ps.get(move_index(m),-1e9))
@@ -203,7 +203,7 @@ class Searcher:
         else:
             moves=list(board.legal_moves)
             if qdepth<=-2: return stand
-        for move in self.ordered(board,moves):
+        for move in self.ordered(board,moves,ply=ply):
             board.push(move)
             try: score=-self.qsearch(board,-beta,-alpha,ply+1,qdepth-1)
             finally: board.pop()
@@ -227,7 +227,7 @@ class Searcher:
                 elif flag==2: beta=min(beta,ts)
                 if alpha>=beta: return ts,([chess.Move.from_uci(ttmove)] if ttmove else [])
         original_alpha=alpha; original_beta=beta; best=-32000; bestmove=None; bestpv=[]
-        moves=self.ordered(board,list(board.legal_moves),ttmove)
+        moves=self.ordered(board,list(board.legal_moves),ttmove,ply)
         if not moves: return (-self.MATE+ply if board.is_check() else 0),[]
         for index, move in enumerate(moves):
             quiet = not board.is_capture(move) and not move.promotion
