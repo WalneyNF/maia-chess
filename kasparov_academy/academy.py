@@ -19,6 +19,7 @@ from typing import Any
 
 import chess
 import chess.pgn
+import training_lab
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_SOURCE = r"D:\engines\partidas\kasparov"
@@ -28,6 +29,7 @@ MODEL_DIR = ROOT / "models"
 RUNTIME_DIR = ROOT / "runtime"
 STATUS_FILE = RUNTIME_DIR / "training_status.json"
 MODEL_FILE = MODEL_DIR / "kasparov_policy.pt"
+EXPERIMENT_DB = RUNTIME_DIR / "experiments.sqlite3"
 TRAINING_PROCESS: subprocess.Popen | None = None
 PROCESS_LOCK = threading.Lock()
 
@@ -283,7 +285,14 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
             return len(self.rows)
         def __getitem__(self, index):
             row = self.rows[index]
-            return board_to_tensor(row["fen"]), torch.tensor(move_index(row["uci"]), dtype=torch.long)
+            board = chess.Board(row["fen"])
+            legal_mask = torch.zeros(4096, dtype=torch.bool)
+            for legal_move in board.legal_moves:
+                legal_mask[move_index(legal_move.uci())] = True
+            target = torch.tensor(move_index(row["uci"]), dtype=torch.long)
+            if not bool(legal_mask[target]):
+                raise ValueError(f"Lance alvo ilegal no dataset: {row['uci']} / {row['fen']}")
+            return board_to_tensor(row["fen"]), target, legal_mask
 
     class ResidualBlock(nn.Module):
         def __init__(self, channels):
@@ -316,17 +325,37 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=1e-4)
     criterion = nn.CrossEntropyLoss()
     best_accuracy = -1.0
+    best_loss = float("inf")
+    best_epoch = None
     history = []
     ensure_dirs()
-    status = {"state": "running", "epoch": 0, "epochs": epochs, "message": "Iniciando treinamento CPU"}
+    experiment_config = {
+        "architecture": "KasparovPolicyCNN-18x8x8",
+        "input_channels": 18, "policy_size": 4096,
+        "epochs": epochs, "batch_size": batch_size, "threads": threads,
+        "learning_rate": learning_rate, "optimizer": "AdamW",
+        "weight_decay": 1e-4, "loss": "CrossEntropyLoss",
+        "seed": 42, "device": "CPU",
+        "training_positions": len(train_records),
+        "validation_positions": len(val_records),
+    }
+    experiment_id = training_lab.start_experiment(
+        EXPERIMENT_DB, experiment_config, DATASET_DIR
+    )
+    status = {"state": "running", "epoch": 0, "epochs": epochs,
+              "experiment_id": experiment_id,
+              "message": "Iniciando treinamento CPU"}
     STATUS_FILE.write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
 
     for epoch in range(1, epochs + 1):
+        epoch_started = time.perf_counter()
         model.train()
         loss_sum = correct = seen = 0
-        for features, targets in train_loader:
+        for features, targets, legal_masks in train_loader:
             optimizer.zero_grad(set_to_none=True)
             logits = model(features)
+            # Normalize the policy only over legal moves in each position.
+            logits = logits.masked_fill(~legal_masks, torch.finfo(logits.dtype).min)
             loss = criterion(logits, targets)
             loss.backward()
             optimizer.step()
@@ -339,8 +368,9 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
         model.eval()
         val_loss_sum = val_correct = val_seen = 0
         with torch.no_grad():
-            for features, targets in val_loader:
+            for features, targets, legal_masks in val_loader:
                 logits = model(features)
+                logits = logits.masked_fill(~legal_masks, torch.finfo(logits.dtype).min)
                 loss = criterion(logits, targets)
                 val_loss_sum += float(loss.item()) * len(targets)
                 val_correct += int((logits.argmax(dim=1) == targets).sum().item())
@@ -354,8 +384,16 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
             "validation_accuracy": round(val_accuracy, 6),
         }
         history.append(row)
+        elapsed = time.perf_counter() - epoch_started
+        model_stats = training_lab.collect_model_stats(model)
+        training_lab.record_epoch(
+            EXPERIMENT_DB, experiment_id, row, elapsed,
+            len(train_records) + len(val_records), learning_rate, model_stats
+        )
         if val_accuracy > best_accuracy:
             best_accuracy = val_accuracy
+            best_loss = val_loss
+            best_epoch = epoch
             torch.save({
                 "model_state_dict": model.state_dict(),
                 "architecture": "KasparovPolicyCNN-18x8x8",
@@ -363,21 +401,34 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
                 "policy_size": 4096,
                 "trained_on": "Kasparov-to-move positions",
                 "best_validation_accuracy": best_accuracy,
+                "best_validation_loss": best_loss,
+                "experiment_id": experiment_id,
                 "epoch": epoch,
                 "training_rows": len(train_records),
                 "validation_rows": len(val_records),
+                "training_config": experiment_config,
             }, MODEL_FILE)
         status = {
             "state": "running", "epoch": epoch, "epochs": epochs,
             "latest": row, "best_validation_accuracy": best_accuracy,
+            "best_validation_loss": best_loss, "best_epoch": best_epoch,
+            "experiment_id": experiment_id,
+            "diagnostics": training_lab.experiment_detail(EXPERIMENT_DB, experiment_id)["diagnostics"],
             "message": f"Época {epoch}/{epochs}",
         }
         STATUS_FILE.write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(row, ensure_ascii=False), flush=True)
 
+    training_lab.finish_experiment(
+        EXPERIMENT_DB, experiment_id, "completed", best_epoch,
+        best_accuracy, best_loss, str(MODEL_FILE)
+    )
     result = {
-        "state": "completed", "epochs": epochs, "history": history,
+        "state": "completed", "experiment_id": experiment_id,
+        "epochs": epochs, "history": history,
         "best_validation_accuracy": best_accuracy,
+        "best_validation_loss": best_loss, "best_epoch": best_epoch,
+        "experiment_config": experiment_config,
         "model": str(MODEL_FILE), "device": "CPU",
         "training_positions": len(train_records), "validation_positions": len(val_records),
     }
@@ -385,6 +436,8 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
     STATUS_FILE.write_text(json.dumps({
         "state": "completed", "epoch": epochs, "epochs": epochs,
         "best_validation_accuracy": best_accuracy,
+        "best_validation_loss": best_loss, "best_epoch": best_epoch,
+        "experiment_id": experiment_id,
         "model": str(MODEL_FILE), "message": "Treinamento concluído",
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     return result
@@ -435,8 +488,28 @@ button.secondary{background:var(--panel2);color:var(--text);border:1px solid var
 <div class="actions"><button onclick="train()">Iniciar treinamento · 20 épocas</button><button class="secondary" onclick="status()">Atualizar status</button></div>
 <div class="status section" id="status">Aguardando. Prepare o dataset antes de treinar.</div>
 </section>
+
 <section class="card section">
-<h2>4. Aprenda o pipeline</h2>
+<h2>4. Advanced Neural Training Studio</h2>
+<p class="small">Acompanhe os experimentos registrados no SQLite. Os gráficos usam métricas reais produzidas pelo treinamento.</p>
+<div class="actions"><button class="secondary" onclick="refreshLab()">Atualizar laboratório</button><select id="experimentSelect" onchange="loadExperiment()" style="background:#10101a;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px;min-width:240px"><option value="">Selecione um experimento</option></select></div>
+<div class="grid section">
+<div class="card"><div class="label">Experimento</div><div class="metric" id="labId" style="font-size:18px">—</div></div>
+<div class="card"><div class="label">Melhor época</div><div class="metric" id="labBest">—</div></div>
+<div class="card"><div class="label">Parâmetros</div><div class="metric" id="labParams">—</div></div>
+</div>
+<div class="grid section">
+<div class="card"><h2>Loss por época</h2><canvas id="lossChart" width="520" height="220" style="width:100%;height:220px"></canvas><div class="small">Treino menor é esperado. Validação crescente pode indicar sobreajuste.</div></div>
+<div class="card"><h2>Acurácia por época</h2><canvas id="accuracyChart" width="520" height="220" style="width:100%;height:220px"></canvas><div class="small">Acurácia mede correspondência exata do lance previsto; não é Elo.</div></div>
+</div>
+<div class="grid section">
+<div class="card"><h2>Diagnóstico automático</h2><div id="labDiagnosis" class="small">Selecione um experimento.</div></div>
+<div class="card"><h2>Configuração reproduzível</h2><pre id="labConfig" class="small" style="white-space:pre-wrap;overflow-wrap:anywhere">—</pre></div>
+</div>
+<div class="card section"><h2>Anatomia da rede · estatísticas reais por camada</h2><div id="layerStats" class="small">Selecione um experimento para examinar os pesos e gradientes registrados.</div></div>
+</section>
+<section class="card section">
+<h2>5. Aprenda o pipeline</h2>
 <div class="small">
 <b>PGN → filtro de jogador → FEN + lance UCI → tensores 18×8×8 → CNN → checkpoint PyTorch.</b><br>
 O modelo aprende imitação de lances, não avaliação de posições nem Elo. O checkpoint gerado é experimental e não é compatível diretamente com LC0. O pipeline Maia original continua separado.
@@ -451,7 +524,31 @@ async function prepare(){ $('status').textContent='Preparando os arquivos JSONL.
 async function train(){try{const r=await fetch('/api/train',{method:'POST'});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=d.message;setTimeout(status,1500)}catch(e){$('status').textContent='Erro: '+e.message}}
 async function status(){try{const r=await fetch('/api/status');const d=await r.json();$('status').textContent=JSON.stringify(d,null,2)}catch(e){$('status').textContent=e.message}}
 async function showManifest(){try{const r=await fetch('/api/manifest');const d=await r.json();$('status').textContent=JSON.stringify(d,null,2)}catch(e){$('status').textContent=e.message}}
-status();
+function drawLines(canvasId, history, keys, labels, maxOverride){
+ const canvas=$(canvasId),ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height;
+ ctx.clearRect(0,0,w,h);ctx.font='12px Segoe UI';ctx.fillStyle='#aaaac0';
+ const vals=history.flatMap(p=>keys.map(k=>Number(p[k]||0))).filter(Number.isFinite);
+ const max=maxOverride||Math.max(1,...vals)*1.12,min=Math.min(0,...vals);
+ for(let i=0;i<=4;i++){const y=18+(h-48)*i/4;ctx.strokeStyle='#38384e';ctx.beginPath();ctx.moveTo(42,y);ctx.lineTo(w-12,y);ctx.stroke();ctx.fillText((max-(max-min)*i/4).toFixed(2),3,y+4)}
+ history.forEach((p,i)=>{const x=42+(w-58)*(history.length<2?0:i/(history.length-1));ctx.fillText(String(p.epoch),x-4,h-10)});
+ const strokes=['#9c83ff','#66d9e8','#70d6a1','#e7b65b'];
+ keys.forEach((key,k)=>{ctx.strokeStyle=strokes[k%strokes.length];ctx.lineWidth=2;ctx.beginPath();history.forEach((p,i)=>{const x=42+(w-58)*(history.length<2?0:i/(history.length-1));const v=Number(p[key]||0);const y=18+(h-48)*(max-v)/(max-min||1);if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y)});ctx.stroke();ctx.fillStyle=strokes[k%strokes.length];ctx.fillText(labels[k],48+k*150,12)});
+}
+async function refreshLab(){
+ try{const r=await fetch('/api/experiments');const rows=await r.json();const sel=$('experimentSelect'),current=sel.value;sel.innerHTML='<option value="">Selecione um experimento</option>'+rows.map(x=>'<option value="'+x.id+'">'+x.id+' · '+x.state+'</option>').join('');if(current&&rows.some(x=>x.id===current))sel.value=current;else if(rows.length)sel.value=rows[0].id;if(sel.value)await loadExperiment();}catch(e){$('labDiagnosis').textContent='Não foi possível carregar: '+e.message}
+}
+async function loadExperiment(){
+ const id=$('experimentSelect').value;if(!id)return;
+ try{const r=await fetch('/api/experiment/'+encodeURIComponent(id));const d=await r.json();if(!r.ok)throw Error(d.error);
+ const e=d.experiment,h=d.history;$('labId').textContent=e.id;$('labBest').textContent=e.best_epoch||'—';$('labParams').textContent=h.length?h[h.length-1].parameter_count.toLocaleString('pt-BR'):'—';
+ drawLines('lossChart',h,['train_loss','validation_loss'],['Treino','Validação']);
+ drawLines('accuracyChart',h,['train_accuracy','validation_accuracy'],['Treino','Validação'],1);
+ $('labDiagnosis').innerHTML=d.diagnostics.map(x=>'<p><b>'+x.level.toUpperCase()+' · '+x.code+'</b><br>'+x.message+'</p>').join('');
+ $('labConfig').textContent=JSON.stringify(e.config,null,2);
+ const last=h[h.length-1];$('layerStats').innerHTML=last?last.layer_stats.map(x=>'<div style="border-bottom:1px solid var(--line);padding:9px 0"><b>'+x.name+'</b> · '+x.parameters.toLocaleString('pt-BR')+' parâmetros<br>Forma: '+x.shape.join(' × ')+'<br>Peso — média: '+x.weight.mean.toFixed(5)+' · desvio: '+x.weight.std.toFixed(5)+' · mínimo: '+x.weight.min.toFixed(5)+' · máximo: '+x.weight.max.toFixed(5)+'<br>Gradiente — '+(x.gradient?'média absoluta: '+x.gradient.abs_mean.toFixed(7)+' · máximo: '+Math.max(Math.abs(x.gradient.min),Math.abs(x.gradient.max)).toFixed(7):'não disponível')+'</div>').join(''):'Ainda não há estatísticas por camada.';
+ }catch(e){$('labDiagnosis').textContent='Erro: '+e.message}
+}
+status();refreshLab();setInterval(()=>{status();refreshLab()},5000);
 </script></body></html>
 """
 
@@ -512,6 +609,28 @@ def create_app():
         with PROCESS_LOCK:
             running = TRAINING_PROCESS is not None and TRAINING_PROCESS.poll() is None
         return jsonify({"state": "running" if running else "idle", "message": "Nenhum status de treinamento registrado."})
+
+    @app.get("/api/experiments")
+    def api_experiments():
+        return jsonify(training_lab.list_experiments(EXPERIMENT_DB))
+
+    @app.get("/api/compare")
+    def api_compare():
+        ids = [value for value in request.args.get("ids", "").split(",") if value]
+        if not ids or len(ids) > 10:
+            return jsonify({"error": "Informe de 1 a 10 IDs de experimento."}), 400
+        return jsonify(training_lab.compare_experiments(EXPERIMENT_DB, ids))
+
+    @app.get("/api/experiment/<experiment_id>")
+    def api_experiment(experiment_id: str):
+        detail = training_lab.experiment_detail(EXPERIMENT_DB, experiment_id)
+        if detail is None:
+            return jsonify({"error": "Experimento não encontrado."}), 404
+        return jsonify(detail)
+
+    @app.get("/api/metric-explanations/<metric>")
+    def api_metric_explanation(metric: str):
+        return jsonify(training_lab.explain_metric(metric))
 
     @app.get("/api/manifest")
     def api_manifest():

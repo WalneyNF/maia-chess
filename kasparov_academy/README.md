@@ -129,3 +129,88 @@ Este módulo é adicionado ao fork sob a licença GPL-3.0 já presente no reposi
 - Ainda não há adaptador UCI, máscara de lances legais, análise de partidas nem integração com Arena/WMK Chess Studio.
 - A interface acompanha preparação e treinamento; não transforma o checkpoint em engine pronta para jogar.
 - A primeira execução real em Windows com os PGNs do usuário é a etapa de validação prática. O repositório contém os arquivos completos, mas o treinamento ainda não foi executado neste ambiente.
+
+
+## Advanced Neural Training Studio — primeira integração
+
+A branch `feature/advanced-neural-training-studio` adiciona a primeira camada de instrumentação e análise experimental:
+
+- Banco SQLite em `runtime/experiments.sqlite3`, separado dos PGNs e checkpoints.
+- Identificador único por experimento.
+- Registro da configuração: arquitetura, tamanho do lote, épocas, taxa de aprendizado, otimizador, weight decay, seed, CPU e quantidade de posições.
+- Fingerprint SHA-256 do conteúdo completo do diretório do dataset (manifesto e divisões JSONL) para identificar exatamente os dados usados.
+- Histórico por época: loss, acurácia, diferença treino/validação, learning rate, duração, velocidade, gradientes e estatísticas dos pesos.
+- Estatísticas reais por parâmetro/camada: forma, quantidade, média, desvio-padrão, mínimo, máximo e gradiente.
+- Diagnóstico heurístico de possível sobreajuste. O aviso é indicativo e não substitui avaliação estatística.
+- Endpoints locais:
+  - `GET /api/experiments`
+  - `GET /api/experiment/<experiment_id>`
+  - `GET /api/compare?ids=ID1,ID2`
+  - `GET /api/metric-explanations/<metric>`
+- Painel web com curvas de loss e acurácia, configuração registrada e estatísticas por camada.
+
+### Onde ficam os registros
+
+```
+runtime/
+  experiments.sqlite3
+  training_status.json
+  training_metrics.json
+  training_console.log
+models/
+  kasparov_policy.pt
+```
+
+### Como visualizar
+
+1. Atualize o repositório para a branch `feature/advanced-neural-training-studio`.
+2. Execute `run_academy.bat`.
+3. Abra `http://127.0.0.1:8765`.
+4. Inicie um novo treinamento. Os experimentos novos serão registrados automaticamente.
+5. Na seção **Advanced Neural Training Studio**, selecione o experimento para consultar gráficos e diagnósticos.
+
+**Atenção:** os treinamentos iniciados antes desta atualização não possuem telemetria retroativa no SQLite. O histórico antigo em `runtime/training_metrics.json` continua preservado, mas só os novos experimentos terão estatísticas por camada e gradientes.
+
+### Interpretação científica
+
+- Acurácia é a proporção de previsões Top-1 exatas e não representa Elo.
+- A perda de validação mede a qualidade probabilística em posições separadas, não a força de jogo.
+- A diferença entre acurácia de treino e validação é um sinal de generalização, não uma prova isolada de overfitting.
+- Estatísticas de pesos descrevem distribuições numéricas; não revelam sozinhas o significado semântico de cada neurônio.
+- O conjunto de teste deve permanecer reservado para avaliação final e não ser usado para escolher hiperparâmetros.
+
+### Limitações desta primeira integração
+
+Esta entrega não implementa ainda Top-5, máscara de lances legais, avaliação de força por partidas, Grad-CAM, visualização 3D, edição de hiperparâmetros pela interface, retomada de checkpoint ou comparação visual lado a lado. Esses recursos devem ser implementados em etapas e validados com os dados reais. O pipeline atual continua sendo uma CNN de imitação de lances.
+
+## Usar o checkpoint como jogador experimental (UCI)
+
+A versão `models/kasparov_policy.pt` pode ser carregada pelo adaptador `kasparov_uci.py`. Ele reconstrói exatamente a CNN usada no treino e escolhe somente entre lances legais.
+
+1. Preserve o checkpoint existente em `models\\kasparov_policy.pt`.
+2. Execute `run_kasparov_uci.bat` para iniciar o processo UCI no terminal.
+3. No Arena, configure o programa como `.venv\\Scripts\\python.exe`, os parâmetros como `kasparov_uci.py --weights models\\kasparov_policy.pt --threads 2` e o diretório de trabalho como `kasparov_academy`.
+4. O motor responde a `uci`, `isready`, `position` e `go`.
+
+**Limitações:** é uma política de um passo, sem busca e sem rede de valor. O alvo atual codifica origem/destino, mas não o tipo da peça promovida. Em promoções, o adaptador prefere dama. É um protótipo de inferência, não um motor competitivo.
+
+### Como melhorar cientificamente
+
+- Aumentar a variedade e quantidade de partidas; preservar os PGNs originais.
+- Manter a divisão por partida, nunca por posição individual da mesma partida.
+- Preservar `test.jsonl` sem usá-lo para escolher hiperparâmetros.
+- Medir Top-1, Top-3 e Top-5 considerando apenas lances legais.
+- Codificar explicitamente as quatro promoções na próxima versão da política.
+- Comparar checkpoints em partidas com cores alternadas e controles de tempo fixos.
+- Só estimar Elo após torneio com amostra suficiente e condições controladas.
+
+A acurácia mede imitação do lance anotado; não é Elo nem probabilidade de vitória. Este checkpoint é incompatível com os pesos `.pb.gz` do Maia/LC0.
+
+### Avaliar o checkpoint sem contaminar o treino
+
+Depois de preparar o dataset e treinar, execute `evaluate_policy.bat`. O script usa exclusivamente `datasets/kasparov/test.jsonl`, aplica máscara de lances legais e registra Top-1, Top-3, Top-5 e NLL em `runtime/evaluation_report.json`. O conjunto de teste deve permanecer reservado: não o use para escolher épocas ou hiperparâmetros. As métricas são de previsão de lances, não Elo.
+
+
+### Máscara de lances legais no treinamento
+
+Os novos experimentos agora aplicam uma máscara de legalidade antes da CrossEntropyLoss: logits de movimentos ilegais são excluídos da distribuição de cada posição. A acurácia registrada nos novos treinos passa a ser calculada entre os lances legais. Checkpoints anteriores continuam carregáveis, pois a arquitetura e os nomes dos parâmetros não mudaram; para obter o benefício da nova função de perda, inicie um novo experimento.
