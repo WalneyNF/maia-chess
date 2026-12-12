@@ -209,3 +209,8 @@ A acurácia mede imitação do lance anotado; não é Elo nem probabilidade de v
 ### Avaliar o checkpoint sem contaminar o treino
 
 Depois de preparar o dataset e treinar, execute `evaluate_policy.bat`. O script usa exclusivamente `datasets/kasparov/test.jsonl`, aplica máscara de lances legais e registra Top-1, Top-3, Top-5 e NLL em `runtime/evaluation_report.json`. O conjunto de teste deve permanecer reservado: não o use para escolher épocas ou hiperparâmetros. As métricas são de previsão de lances, não Elo.
+
+
+### Máscara de lances legais no treinamento
+
+Os novos experimentos agora aplicam uma máscara de legalidade antes da CrossEntropyLoss: logits de movimentos ilegais são excluídos da distribuição de cada posição. A acurácia registrada nos novos treinos passa a ser calculada entre os lances legais. Checkpoints anteriores continuam carregáveis, pois a arquitetura e os nomes dos parâmetros não mudaram; para obter o benefício da nova função de perda, inicie um novo experimento.
