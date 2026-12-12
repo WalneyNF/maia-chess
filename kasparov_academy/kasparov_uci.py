@@ -89,6 +89,7 @@ class UCIEngine:
         self.weights = weights.resolve()
         self.threads = max(1, threads)
         self.model: KasparovPolicy | None = None
+        self.model_lock = threading.Lock()
         self.epoch: object = "?"
         self.accuracy: object = "?"
         self.board = chess.Board()
@@ -112,23 +113,26 @@ class UCIEngine:
     def load_model(self) -> None:
         if self.model is not None:
             return
-        if not self.weights.is_file():
-            raise FileNotFoundError(f"Checkpoint não encontrado: {self.weights}")
-        torch.set_num_threads(self.threads)
-        try:
-            payload = torch.load(
-                str(self.weights), map_location="cpu", weights_only=False
-            )
-        except TypeError:
-            payload = torch.load(str(self.weights), map_location="cpu")
-        if payload.get("architecture") != "KasparovPolicyCNN-18x8x8":
-            raise RuntimeError("Checkpoint não é KasparovPolicyCNN-18x8x8.")
-        model = KasparovPolicy().cpu()
-        model.load_state_dict(payload["model_state_dict"], strict=True)
-        model.eval()
-        self.epoch = payload.get("epoch", "?")
-        self.accuracy = payload.get("best_validation_accuracy", "?")
-        self.model = model
+        with self.model_lock:
+            if self.model is not None:
+                return
+            if not self.weights.is_file():
+                raise FileNotFoundError(f"Checkpoint não encontrado: {self.weights}")
+            torch.set_num_threads(self.threads)
+            try:
+                payload = torch.load(
+                    str(self.weights), map_location="cpu", weights_only=False
+                )
+            except TypeError:
+                payload = torch.load(str(self.weights), map_location="cpu")
+            if payload.get("architecture") != "KasparovPolicyCNN-18x8x8":
+                raise RuntimeError("Checkpoint não é KasparovPolicyCNN-18x8x8.")
+            model = KasparovPolicy().cpu()
+            model.load_state_dict(payload["model_state_dict"], strict=True)
+            model.eval()
+            self.epoch = payload.get("epoch", "?")
+            self.accuracy = payload.get("best_validation_accuracy", "?")
+            self.model = model
 
     def cancel_search(self, send_fallback: bool = False) -> None:
         with self.lock:
@@ -190,8 +194,8 @@ class UCIEngine:
             try:
                 move, score = self.choose_move(board)
                 selected = move.uci() if move in legal else fallback
-                self.info(
-                    f"depth 1 string policy_logit {score:.5f} "
+                self.out(
+                    f"info depth 1 string policy_logit {score:.5f} "
                     f"epoch {self.epoch} val_accuracy {self.accuracy}"
                 )
             except Exception as exc:
