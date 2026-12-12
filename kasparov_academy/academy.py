@@ -38,12 +38,6 @@ def ensure_dirs() -> None:
         path.mkdir(parents=True, exist_ok=True)
 
 
-def is_kasparov_player(name: str) -> bool:
-    """Reconhece nomes PGN com Kasparov, sem depender da cor."""
-    normalized = re.sub(r"[^a-z]", "", (name or "").lower())
-    return "kasparov" in normalized
-
-
 def pgn_files(source: Path) -> list[Path]:
     if source.is_file() and source.suffix.lower() == ".pgn":
         return [source]
@@ -62,15 +56,54 @@ def game_identifier(path: Path, index: int, headers: Any) -> str:
     return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:20]
 
 
-def inspect_collection(source: Path, collect_positions: bool = False) -> dict[str, Any]:
+def normalize_filters(filters: dict[str, Any] | None) -> dict[str, Any]:
+    filters = filters or {}
+    players = filters.get("players", "")
+    if isinstance(players, list):
+        players = ",".join(str(x) for x in players)
+    return {
+        "players": [p.strip().casefold() for p in str(players).split(",") if p.strip()],
+        "player_mode": str(filters.get("player_mode", "either")).lower(),
+        "result": str(filters.get("result", "any")),
+        "date_from": str(filters.get("date_from", "")).strip(),
+        "date_to": str(filters.get("date_to", "")).strip(),
+        "min_plies": max(0, int(filters.get("min_plies", 0) or 0)),
+    }
+
+
+def game_matches(headers: Any, filters: dict[str, Any] | None, ply_count: int | None = None) -> bool:
+    f = normalize_filters(filters)
+    white, black = headers.get("White", ""), headers.get("Black", "")
+    if f["players"]:
+        names = [white.casefold(), black.casefold()]
+        hits = [any(term in name for term in f["players"]) for name in names]
+        if f["player_mode"] == "both" and not all(hits):
+            return False
+        if f["player_mode"] != "both" and not any(hits):
+            return False
+    result = headers.get("Result", "*")
+    if f["result"] != "any" and result != f["result"]:
+        return False
+    date = headers.get("Date", "")
+    if f["date_from"] and date[:10] != "????.??.??" and date >= f["date_from"].replace("-", "."):
+        pass
+    elif f["date_from"] and date[:4].isdigit() and date[:4] < f["date_from"][:4]:
+        return False
+    if f["date_to"] and date[:4].isdigit() and date[:4] > f["date_to"][:4]:
+        return False
+    if ply_count is not None and ply_count < f["min_plies"]:
+        return False
+    return True
+
+
+def inspect_collection(source: Path, filters: dict[str, Any] | None = None) -> dict[str, Any]:
     files = pgn_files(source)
-    total_games = kasparov_games = kasparov_positions = invalid_games = 0
+    total_games = matched_games = positions = invalid_games = 0
     player_names: dict[str, int] = {}
     errors: list[str] = []
     for file_path in files:
         try:
             with file_path.open("r", encoding="utf-8-sig", errors="replace") as handle:
-                index = 0
                 while True:
                     try:
                         game = chess.pgn.read_game(handle)
@@ -80,47 +113,28 @@ def inspect_collection(source: Path, collect_positions: bool = False) -> dict[st
                         break
                     if game is None:
                         break
-                    index += 1
                     total_games += 1
                     headers = game.headers
-                    white, black = headers.get("White", ""), headers.get("Black", "")
-                    for player in (white, black):
+                    for player in (headers.get("White", ""), headers.get("Black", "")):
                         if player:
                             player_names[player] = player_names.get(player, 0) + 1
-                    white_is = is_kasparov_player(white)
-                    black_is = is_kasparov_player(black)
-                    if white_is == black_is:
+                    if not game_matches(headers, filters):
                         continue
-                    kasparov_games += 1
-                    if collect_positions:
-                        board = game.board()
-                        for move in game.mainline_moves():
-                            if board.turn == (chess.WHITE if white_is else chess.BLACK):
-                                kasparov_positions += 1
-                            if move not in board.legal_moves:
-                                invalid_games += 1
-                                break
-                            board.push(move)
-                    else:
-                        # Conta os lances do jogador sem gravar posições em memória.
-                        board = game.board()
-                        for move in game.mainline_moves():
-                            if board.turn == (chess.WHITE if white_is else chess.BLACK):
-                                kasparov_positions += 1
-                            if move not in board.legal_moves:
-                                invalid_games += 1
-                                break
-                            board.push(move)
+                    matched_games += 1
+                    board = game.board()
+                    for move in game.mainline_moves():
+                        if move not in board.legal_moves:
+                            invalid_games += 1
+                            break
+                        positions += 1
+                        board.push(move)
         except OSError as exc:
             errors.append(f"{file_path}: {exc}")
     return {
-        "source": str(source),
-        "files": len(files),
-        "games": total_games,
-        "kasparov_games": kasparov_games,
-        "kasparov_positions": kasparov_positions,
+        "source": str(source), "files": len(files), "games": total_games,
+        "matched_games": matched_games, "positions": positions,
         "invalid_games": invalid_games,
-        "players": sorted(player_names.items(), key=lambda item: (-item[1], item[0]))[:30],
+        "players": sorted(player_names.items(), key=lambda item: (-item[1], item[0]))[:100],
         "errors": errors[:20],
     }
 
@@ -134,7 +148,7 @@ def split_for_game(game_id: str) -> str:
     return "test"
 
 
-def prepare_dataset(source: Path) -> dict[str, Any]:
+def prepare_dataset(source: Path, filters: dict[str, Any] | None = None) -> dict[str, Any]:
     files = pgn_files(source)
     if not files:
         raise FileNotFoundError(f"Nenhum arquivo .pgn encontrado em: {source}")
@@ -145,8 +159,7 @@ def prepare_dataset(source: Path) -> dict[str, Any]:
         "test": DATASET_DIR / "test.jsonl",
     }
     counts = {key: {"positions": 0, "games": set()} for key in outputs}
-    total_games = matched_games = 0
-    invalid_games = 0
+    total_games = matched_games = invalid_games = 0
     handles = {key: path.open("w", encoding="utf-8", newline="\n") for key, path in outputs.items()}
     try:
         for file_path in files:
@@ -163,67 +176,52 @@ def prepare_dataset(source: Path) -> dict[str, Any]:
                     index += 1
                     total_games += 1
                     headers = game.headers
-                    white, black = headers.get("White", ""), headers.get("Black", "")
-                    white_is, black_is = is_kasparov_player(white), is_kasparov_player(black)
-                    if white_is == black_is:
+                    moves = list(game.mainline_moves())
+                    if not game_matches(headers, filters, len(moves)):
                         continue
                     matched_games += 1
                     game_id = game_identifier(file_path, index, headers)
                     split = split_for_game(game_id)
                     board = game.board()
-                    color = chess.WHITE if white_is else chess.BLACK
-                    game_positions = 0
-                    for ply, move in enumerate(game.mainline_moves(), start=1):
+                    for ply, move in enumerate(moves, start=1):
                         if move not in board.legal_moves:
                             invalid_games += 1
                             break
-                        if board.turn == color:
-                            record = {
-                                "game_id": game_id,
-                                "source_file": file_path.name,
-                                "white": white,
-                                "black": black,
-                                "date": headers.get("Date", ""),
-                                "event": headers.get("Event", ""),
-                                "result": headers.get("Result", "*"),
-                                "kasparov_color": "white" if color == chess.WHITE else "black",
-                                "ply": ply,
-                                "fen": board.fen(),
-                                "uci": move.uci(),
-                                "san": board.san(move),
-                                "promotion": chess.piece_symbol(move.promotion) if move.promotion else None,
-                            }
-                            handles[split].write(json.dumps(record, ensure_ascii=False) + "\n")
-                            counts[split]["positions"] += 1
-                            counts[split]["games"].add(game_id)
-                            game_positions += 1
+                        record = {
+                            "game_id": game_id, "source_file": str(file_path),
+                            "white": headers.get("White", ""), "black": headers.get("Black", ""),
+                            "date": headers.get("Date", ""), "event": headers.get("Event", ""),
+                            "result": headers.get("Result", "*"),
+                            "side_to_move": "white" if board.turn == chess.WHITE else "black",
+                            "ply": ply, "fen": board.fen(), "uci": move.uci(),
+                            "san": board.san(move),
+                            "promotion": chess.piece_symbol(move.promotion) if move.promotion else None,
+                        }
+                        handles[split].write(json.dumps(record, ensure_ascii=False) + "\n")
+                        counts[split]["positions"] += 1
+                        counts[split]["games"].add(game_id)
                         board.push(move)
-                    if game_positions == 0:
-                        # Mantém registro de partidas identificadas, mesmo se sem lances válidos do jogador.
-                        pass
     finally:
         for handle in handles.values():
             handle.close()
     manifest = {
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "source": str(source),
-        "files": len(files),
-        "games_read": total_games,
-        "kasparov_games": matched_games,
+        "source": str(source), "files": len(files),
+        "games_read": total_games, "games_imported": matched_games,
+        "filters": normalize_filters(filters),
         "invalid_games": invalid_games,
         "split": {
             key: {"positions": value["positions"], "games": len(value["games"])}
             for key, value in counts.items()
         },
         "notes": [
-            "A divisão é por partida, não por posição.",
-            "Somente posições em que Kasparov está para jogar são incluídas.",
-            "Este dataset JSONL é para o modelo experimental desta Academia, não para train_maia.py.",
+            "Sem filtros de jogador, todas as partidas válidas são importadas.",
+            "Cada posição é associada ao lado que deve jogar; ambos os lados são incluídos.",
+            "A divisão treino/validação/teste é feita por partida para evitar vazamento entre conjuntos.",
         ],
     }
     (DATASET_DIR / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     return manifest
-
 
 def board_to_tensor(fen: str):
     import torch
@@ -364,7 +362,7 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
                 "architecture": "KasparovPolicyCNN-18x8x8",
                 "input_channels": 18,
                 "policy_size": 4096,
-                "trained_on": "Kasparov-to-move positions",
+                "trained_on": "PGN selected collection; both sides to move",
                 "best_validation_accuracy": best_accuracy,
                 "epoch": epoch,
                 "training_rows": len(train_records),
@@ -419,19 +417,28 @@ button.secondary{background:var(--panel2);color:var(--text);border:1px solid var
 <header><h1>♟ Maia Chess · Academia Kasparov</h1><p>Laboratório local de preparação de PGNs e treinamento neural em CPU</p></header>
 <main>
 <section class="card">
-<h2>1. Coleção de partidas PGN</h2>
-<div class="field"><input id="source" value="D:\engines\partidas\kasparov" aria-label="Pasta de PGN"><button onclick="analyze()">Analisar PGNs</button></div>
-<p class="small">A pasta original é somente lida. O sistema procura arquivos .pgn também nas subpastas.</p>
+<h2>1. Importar coleção de partidas PGN</h2>
+<div class="field"><input id="source" value="D:\engines\partidas" aria-label="Pasta ou arquivo PGN"><button class="secondary" onclick="browse()">Escolher pasta</button><button onclick="analyze()">Analisar coleção</button></div>
+<p class="small">Escolha uma pasta. A Academia procura todos os arquivos .pgn nela e em todas as subpastas. Também aceita o caminho de um único arquivo .pgn. Os arquivos originais não são modificados.</p>
 </section>
 <section class="grid section">
-<div class="card"><div class="label">Arquivos PGN</div><div class="metric" id="files">—</div></div>
-<div class="card"><div class="label">Partidas identificadas de Kasparov</div><div class="metric" id="games">—</div></div>
-<div class="card"><div class="label">Posições de Kasparov extraíveis</div><div class="metric" id="positions">—</div></div>
+<div class="card"><div class="label">Arquivos PGN encontrados</div><div class="metric" id="files">—</div></div>
+<div class="card"><div class="label">Partidas encontradas</div><div class="metric" id="games">—</div></div>
+<div class="card"><div class="label">Posições / lances importáveis</div><div class="metric" id="positions">—</div></div>
 </section>
 <section class="card section">
-<h2>2. Preparar conjunto de treinamento</h2>
-<p>O filtro grava somente posições em que Kasparov está para jogar. A divisão é feita por partida: 80% treino, 10% validação e 10% teste.</p>
-<div class="actions"><button onclick="prepare()">Preparar dataset Kasparov</button><button class="secondary" onclick="showManifest()">Ver manifesto</button></div>
+<h2>2. Filtros avançados (todos opcionais)</h2>
+<p class="small">Por padrão, sem preencher filtros, todas as partidas são importadas. Os filtros são aplicados somente quando você clicar em preparar dataset.</p>
+<div class="field"><label class="small" style="flex:1">Jogadores (trecho do nome, separados por vírgula)<input id="players" placeholder="Ex.: Kasparov, Karpov, Anand"></label>
+<label class="small" style="flex:1">Correspondência<select id="playerMode"><option value="either">Qualquer um dos jogadores</option><option value="both">Os dois jogadores</option></select></label></div>
+<div class="field section">
+<label class="small" style="flex:1">Resultado<select id="result"><option value="any">Qualquer resultado</option><option value="1-0">Brancas venceram (1-0)</option><option value="0-1">Pretas venceram (0-1)</option><option value="1/2-1/2">Empate</option><option value="*">Não finalizada (*)</option></select></label>
+<label class="small" style="flex:1">Data inicial (ano)<input id="dateFrom" placeholder="Ex.: 1985" maxlength="4"></label>
+<label class="small" style="flex:1">Data final (ano)<input id="dateTo" placeholder="Ex.: 2026" maxlength="4"></label>
+<label class="small" style="flex:1">Mínimo de lances (meio-lances)<input id="minPlies" type="number" min="0" value="0"></label>
+</div>
+<div class="actions section"><button onclick="prepare()">Importar partidas e preparar dataset</button><button class="secondary" onclick="clearFilters()">Limpar filtros</button><button class="secondary" onclick="showManifest()">Ver manifesto</button></div>
+<div class="small section">A rede aprende a prever o lance de quem está para jogar. Por isso, são geradas posições tanto das brancas quanto das pretas. A divisão treino/validação/teste é feita por partida.</div>
 </section>
 <section class="card section">
 <h2>3. Gerenciador de redes</h2>
@@ -462,8 +469,11 @@ O modelo aprende imitação de lances, não avaliação de posições nem Elo. O
 </main>
 <script>
 const $=id=>document.getElementById(id);
-async function analyze(){const source=$('source').value; $('status').textContent='Lendo e validando PGNs...';try{const r=await fetch('/api/analyze?source='+encodeURIComponent(source));const d=await r.json();if(!r.ok)throw Error(d.error);$('files').textContent=d.files;$('games').textContent=d.kasparov_games;$('positions').textContent=d.kasparov_positions;$('status').textContent='Análise concluída. Total de partidas: '+d.games+'\nPartidas Kasparov: '+d.kasparov_games+'\nPosições: '+d.kasparov_positions+'\nPGNs inválidos: '+d.invalid_games;}catch(e){$('status').textContent='Erro: '+e.message}}
-async function prepare(){ $('status').textContent='Preparando os arquivos JSONL...';try{const r=await fetch('/api/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:$('source').value})});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=JSON.stringify(d,null,2); }catch(e){$('status').textContent='Erro: '+e.message}}
+function filters(){return {players:$('players').value,player_mode:$('playerMode').value,result:$('result').value,date_from:$('dateFrom').value,date_to:$('dateTo').value,min_plies:Number($('minPlies').value||0)}}
+function clearFilters(){$('players').value='';$('playerMode').value='either';$('result').value='any';$('dateFrom').value='';$('dateTo').value='';$('minPlies').value='0'}
+async function browse(){try{const r=await fetch('/api/browse',{method:'POST'});const d=await r.json();if(!r.ok)throw Error(d.error);if(d.path)$('source').value=d.path}catch(e){$('status').textContent='Não foi possível abrir o seletor: '+e.message}}
+async function analyze(){const source=$('source').value;$('status').textContent='Analisando todos os PGNs da pasta...';try{const r=await fetch('/api/analyze?source='+encodeURIComponent(source));const d=await r.json();if(!r.ok)throw Error(d.error);$('files').textContent=d.files;$('games').textContent=d.games;$('positions').textContent=d.positions;$('status').textContent='Análise concluída. Partidas lidas: '+d.games+'\nPartidas que correspondem aos filtros atuais: '+d.matched_games+'\nPosições legais: '+d.positions+'\nPGNs inválidos: '+d.invalid_games+'\nJogadores encontrados:\n'+d.players.map(p=>p[0]+' ('+p[1]+')').join('\n')}catch(e){$('status').textContent='Erro: '+e.message}}
+async function prepare(){$('status').textContent='Importando partidas e criando posições para os dois lados...';try{const r=await fetch('/api/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:$('source').value,filters:filters()})});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=JSON.stringify(d,null,2)}catch(e){$('status').textContent='Erro: '+e.message}}
 async function train(){try{const r=await fetch('/api/train',{method:'POST'});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=d.message;setTimeout(status,1500)}catch(e){$('status').textContent='Erro: '+e.message}}
 async function status(){try{const r=await fetch('/api/status');const d=await r.json();$('status').textContent=JSON.stringify(d,null,2)}catch(e){$('status').textContent=e.message}}
 async function showManifest(){try{const r=await fetch('/api/manifest');const d=await r.json();$('status').textContent=JSON.stringify(d,null,2)}catch(e){$('status').textContent=e.message}}
@@ -487,6 +497,20 @@ def create_app():
         from flask import Response
         return Response(HTML, mimetype="text/html; charset=utf-8")
 
+    @app.post("/api/browse")
+    def api_browse():
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            selected = filedialog.askdirectory(title="Escolha a pasta que contém os arquivos PGN")
+            root.destroy()
+            return jsonify({"path": selected or ""})
+        except Exception as exc:
+            return jsonify({"error": f"Seletor de pasta indisponível: {exc}"}), 500
+
     @app.get("/api/analyze")
     def api_analyze():
         source = Path(request.args.get("source") or DEFAULT_SOURCE).expanduser()
@@ -497,9 +521,10 @@ def create_app():
 
     @app.post("/api/prepare")
     def api_prepare():
-        source = Path((request.get_json(silent=True) or {}).get("source") or DEFAULT_SOURCE).expanduser()
+        payload = request.get_json(silent=True) or {}
+        source = Path(payload.get("source") or DEFAULT_SOURCE).expanduser()
         try:
-            return jsonify(prepare_dataset(source))
+            return jsonify(prepare_dataset(source, payload.get("filters") or {}))
         except Exception as exc:
             return jsonify({"error": str(exc)}), 400
 
@@ -585,7 +610,7 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     p_analyze = sub.add_parser("analyze", help="Analisa a coleção PGN")
     p_analyze.add_argument("--source", default=DEFAULT_SOURCE)
-    p_prepare = sub.add_parser("prepare", help="Prepara dataset filtrado por jogador")
+    p_prepare = sub.add_parser("prepare", help="Importa partidas PGN com filtros opcionais")
     p_prepare.add_argument("--source", default=DEFAULT_SOURCE)
     p_train = sub.add_parser("train", help="Treina modelo de política em CPU")
     p_train.add_argument("--epochs", type=int, default=20)
@@ -602,7 +627,7 @@ def main() -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result["files"] else 2
     if args.command == "prepare":
-        result = prepare_dataset(Path(args.source).expanduser())
+        result = prepare_dataset(Path(args.source).expanduser(), {})
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     if args.command == "train":
