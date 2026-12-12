@@ -85,11 +85,12 @@ def game_matches(headers: Any, filters: dict[str, Any] | None, ply_count: int | 
     if f["result"] != "any" and result != f["result"]:
         return False
     date = headers.get("Date", "")
-    if f["date_from"] and date[:10] != "????.??.??" and date >= f["date_from"].replace("-", "."):
-        pass
-    elif f["date_from"] and date[:4].isdigit() and date[:4] < f["date_from"][:4]:
+    year = date[:4] if date[:4].isdigit() else ""
+    year_from = f["date_from"][:4] if f["date_from"] else ""
+    year_to = f["date_to"][:4] if f["date_to"] else ""
+    if year and year_from.isdigit() and year < year_from:
         return False
-    if f["date_to"] and date[:4].isdigit() and date[:4] > f["date_to"][:4]:
+    if year and year_to.isdigit() and year > year_to:
         return False
     if ply_count is not None and ply_count < f["min_plies"]:
         return False
@@ -472,7 +473,7 @@ const $=id=>document.getElementById(id);
 function filters(){return {players:$('players').value,player_mode:$('playerMode').value,result:$('result').value,date_from:$('dateFrom').value,date_to:$('dateTo').value,min_plies:Number($('minPlies').value||0)}}
 function clearFilters(){$('players').value='';$('playerMode').value='either';$('result').value='any';$('dateFrom').value='';$('dateTo').value='';$('minPlies').value='0'}
 async function browse(){try{const r=await fetch('/api/browse',{method:'POST'});const d=await r.json();if(!r.ok)throw Error(d.error);if(d.path)$('source').value=d.path}catch(e){$('status').textContent='Não foi possível abrir o seletor: '+e.message}}
-async function analyze(){const source=$('source').value;$('status').textContent='Analisando todos os PGNs da pasta...';try{const r=await fetch('/api/analyze?source='+encodeURIComponent(source));const d=await r.json();if(!r.ok)throw Error(d.error);$('files').textContent=d.files;$('games').textContent=d.games;$('positions').textContent=d.positions;$('status').textContent='Análise concluída. Partidas lidas: '+d.games+'\nPartidas que correspondem aos filtros atuais: '+d.matched_games+'\nPosições legais: '+d.positions+'\nPGNs inválidos: '+d.invalid_games+'\nJogadores encontrados:\n'+d.players.map(p=>p[0]+' ('+p[1]+')').join('\n')}catch(e){$('status').textContent='Erro: '+e.message}}
+async function analyze(){const source=$('source').value;$('status').textContent='Analisando todos os PGNs da pasta...';try{const r=await fetch('/api/analyze?source='+encodeURIComponent(source));const d=await r.json();if(!r.ok)throw Error(d.error);$('files').textContent=d.files;$('games').textContent=d.games;$('positions').textContent=d.positions;$('status').textContent='Análise geral concluída. Partidas lidas: '+d.games+'\nPartidas na coleção: '+d.matched_games+'\nPosições legais: '+d.positions+'\nPGNs inválidos: '+d.invalid_games+'\nOs filtros avançados serão aplicados na etapa de importação.\nJogadores encontrados:\n'+d.players.map(p=>p[0]+' ('+p[1]+')').join('\n')}catch(e){$('status').textContent='Erro: '+e.message}}
 async function prepare(){$('status').textContent='Importando partidas e criando posições para os dois lados...';try{const r=await fetch('/api/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:$('source').value,filters:filters()})});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=JSON.stringify(d,null,2)}catch(e){$('status').textContent='Erro: '+e.message}}
 async function train(){try{const r=await fetch('/api/train',{method:'POST'});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=d.message;setTimeout(status,1500)}catch(e){$('status').textContent='Erro: '+e.message}}
 async function status(){try{const r=await fetch('/api/status');const d=await r.json();$('status').textContent=JSON.stringify(d,null,2)}catch(e){$('status').textContent=e.message}}
