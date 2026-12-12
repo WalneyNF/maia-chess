@@ -12,7 +12,7 @@ echo   - Apagar TODOS os modelos em models (inclusive incompletos);
 echo   - Apagar datasets, metricas, logs e estados em runtime;
 echo   - Preservar os PGNs originais e os arquivos do programa.
 echo.
-set /p CONFIRM=Digite APAGAR para confirmar: 
+set /p CONFIRM=Digite APAGAR para confirmar:
 if /I not "%CONFIRM%"=="APAGAR" (
   echo.
   echo Operacao cancelada. Nada foi apagado.
@@ -22,12 +22,7 @@ if /I not "%CONFIRM%"=="APAGAR" (
 
 echo.
 echo [1/3] Procurando processo de treinamento...
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$targets = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine -match '(?i)academy\.py.*\btrain\b' }; ^
-   foreach ($p in $targets) { Write-Host ('Encerrando PID ' + $p.ProcessId); Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }; ^
-   Start-Sleep -Seconds 2; ^
-   $left = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine -match '(?i)academy\.py.*\btrain\b' }; ^
-   if ($left) { Write-Error 'Ainda existe processo de treinamento ativo.'; exit 2 } else { Write-Host 'Nenhum treinamento da Academia em execucao.' }"
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$targets = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine -match '(?i)academy\.py' -and $_.CommandLine -match '(?i)(^|\s)train(\s|$)' }); foreach ($p in $targets) { Write-Host ('Encerrando PID ' + $p.ProcessId + ': ' + $p.CommandLine); Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop }; Start-Sleep -Seconds 2; $left = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine -match '(?i)academy\.py' -and $_.CommandLine -match '(?i)(^|\s)train(\s|$)' }); if ($left.Count -gt 0) { Write-Error 'Ainda existe processo de treinamento ativo.'; exit 2 }; Write-Host 'Nenhum treinamento da Academia em execucao.'"
 if errorlevel 1 (
   echo ERRO: nao foi possivel confirmar o encerramento do treinamento.
   echo Os arquivos nao foram apagados para evitar corrupcao.
@@ -46,14 +41,14 @@ echo.
 echo [3/3] Apagando datasets, metricas e logs...
 if exist "datasets\kasparov" rmdir /s /q "datasets\kasparov"
 if exist "runtime" rmdir /s /q "runtime"
-mkdir "datasets\kasparov" 2>nul
-mkdir "runtime" 2>nul
+if not exist "datasets\kasparov" mkdir "datasets\kasparov"
+if not exist "runtime" mkdir "runtime"
 if not exist "models" mkdir "models"
 
 echo.
 echo ============================================================
 echo LIMPEZA CONCLUIDA.
-echo Modelos restantes: 
+echo Modelos restantes:
 dir /b "models" 2>nul
 echo PGNs originais foram preservados.
 echo ============================================================
