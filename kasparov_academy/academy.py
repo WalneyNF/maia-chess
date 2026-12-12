@@ -295,8 +295,8 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None, progres
                     total_games += 1
                     headers = game.headers
                     moves = list(game.mainline_moves())
-                    if not game_matches(headers, filters, len(moves)):
-                        continue
+                    # Importação integral: nenhum filtro de jogador, resultado,
+                    # data ou quantidade de lances pode excluir partidas.
                     matched_games += 1
                     if progress and (total_games % 10 == 0):
                         try: file_offset = min(file_size, max(0, handle.tell()))
@@ -337,14 +337,14 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None, progres
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "source": str(source), "files": len(files),
         "games_read": total_games, "games_imported": matched_games,
-        "filters": normalize_filters(filters),
+        "filters": {"applied": False, "description": "Nenhum filtro aplicado; todas as partidas PGN válidas foram incluídas."},
         "invalid_games": invalid_games,
         "split": {
             key: {"positions": value["positions"], "games": len(value["games"])}
             for key, value in counts.items()
         },
         "notes": [
-            "Sem filtros de jogador, todas as partidas válidas são importadas.",
+            "Todos os arquivos PGN encontrados e todas as partidas válidas são importados, sem filtros.",
             "Cada posição é associada ao lado que deve jogar; ambos os lados são incluídos.",
             "A divisão treino/validação/teste é feita por partida para evitar vazamento entre conjuntos.",
         ],
@@ -585,32 +585,6 @@ button.secondary{background:var(--panel2);color:var(--text);border:1px solid var
 <div class="section"><h3>Partidas mais longas</h3><div class="status" id="analysisLongest">Ainda não analisado.</div></div>
 </section>
 <section class="card section">
-<h2>2. Filtros avançados (todos opcionais)</h2>
-<p class="small">Por padrão, sem preencher filtros, todas as partidas são importadas. Os filtros são aplicados somente quando você clicar em preparar dataset.</p>
-<div class="field">
-<label class="small" style="flex:1">Localizar jogador<input id="playerSearch" placeholder="Digite para filtrar a lista..." oninput="filterPlayerOptions()"></label>
-<label class="small" style="flex:1">Lado do jogador<select id="playerSide"><option value="either">Brancas ou pretas</option><option value="white">Somente brancas</option><option value="black">Somente pretas</option></select></label>
-</div>
-<div class="field section">
-<label class="small" style="flex:1">Jogadores encontrados (use Ctrl ou Shift para selecionar vários)
-<select id="players" multiple size="8" style="width:100%;min-width:280px;background:#10101a;border:1px solid var(--line);color:var(--text);padding:10px;border-radius:8px"></select>
-</label>
-<div style="flex:1;min-width:220px">
-<div class="small" id="playerCount">A lista será carregada após analisar a coleção.</div>
-<label class="small">Combinação<select id="playerLogic"><option value="any">Qualquer jogador selecionado</option><option value="all">Todos os selecionados na mesma partida</option></select></label>
-<button class="secondary section" onclick="loadPlayers()">Atualizar lista de jogadores</button>
-</div>
-</div>
-<div class="field section">
-<label class="small" style="flex:1">Resultado<select id="result"><option value="any">Qualquer resultado</option><option value="1-0">Brancas venceram (1-0)</option><option value="0-1">Pretas venceram (0-1)</option><option value="1/2-1/2">Empate</option><option value="*">Não finalizada (*)</option></select></label>
-<label class="small" style="flex:1">Data inicial (ano)<input id="dateFrom" placeholder="Ex.: 1985" maxlength="4"></label>
-<label class="small" style="flex:1">Data final (ano)<input id="dateTo" placeholder="Ex.: 2026" maxlength="4"></label>
-<label class="small" style="flex:1">Mínimo de lances (meio-lances)<input id="minPlies" type="number" min="0" value="0"></label>
-</div>
-<div class="actions section"><button onclick="prepare()">Importar partidas e preparar dataset</button><button class="secondary" onclick="clearFilters()">Limpar filtros</button><button class="secondary" onclick="showManifest()">Ver manifesto</button></div>
-<div class="small section">A rede aprende a prever o lance de quem está para jogar. Por isso, são geradas posições tanto das brancas quanto das pretas. A divisão treino/validação/teste é feita por partida.</div>
-</section>
-<section class="card section">
 <h2>Progresso da operação</h2>
 <div class="status" id="operationStatus">Aguardando uma operação.</div>
 <div style="height:12px;background:#10101a;border:1px solid var(--line);border-radius:20px;overflow:hidden;margin-top:10px"><div id="operationBar" style="height:100%;width:0;background:linear-gradient(90deg,var(--purple),var(--cyan));transition:width .25s"></div></div>
@@ -661,7 +635,7 @@ async function browse(){try{const r=await fetch('/api/browse',{method:'POST'});c
 async function analyze(){const source=$('source').value;$('analysisStatus').textContent='Solicitando análise estatística...';$('analysisBar').style.width='0%';try{const r=await fetch('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source})});const d=await r.json();if(!r.ok)throw Error(d.error);$('analysisStatus').textContent=d.message||'Análise iniciada.';pollAnalysis()}catch(e){$('analysisStatus').textContent='Erro: '+e.message}}
 async function pollAnalysis(){try{const r=await fetch('/api/analyze-status');const d=await r.json();$('analysisStatus').textContent=d.message||d.state;$('analysisBar').style.width=(d.percent||0)+'%';$('analysisProgress').textContent='Arquivo '+(d.file_number||0)+'/'+(d.files_total||0)+' · Partidas lidas: '+(d.games_read||0)+' · Inválidas: '+(d.invalid_games||0)+' · '+(d.percent||0)+'% · '+(d.elapsed_seconds||0)+'s';if(d.state==='running')setTimeout(pollAnalysis,700);else if(d.state==='completed'&&d.result)renderAnalysis(d.result);else if(d.state==='error')$('analysisStatus').textContent='Falha: '+d.error}catch(e){$('analysisStatus').textContent='Erro ao consultar progresso: '+e.message}}
 function renderAnalysis(d){$('files').textContent=d.files;$('games').textContent=d.games;$('positions').textContent=d.positions;$('avgPlies').textContent=d.average_plies;$('maxPlies').textContent=d.max_plies;$('invalidGames').textContent=d.invalid_games;const rr=d.results||{};$('analysisResults').textContent='Brancas venceram: '+(rr['1-0']||0)+'\\nPretas venceram: '+(rr['0-1']||0)+'\\nEmpates: '+(rr['1/2-1/2']||0)+'\\nNão finalizadas: '+(rr['*']||0)+'\\nOutros: '+(rr.other||0);$('analysisOpenings').textContent=(d.openings||[]).map(o=>o.eco+' · '+o.name+' — '+o.games+' partidas (B '+o.white_wins+' / P '+o.black_wins+' / E '+o.draws+')').join('\\n')||'Sem dados de abertura.';$('analysisPlayers').textContent=(d.players||[]).slice(0,30).map(p=>p.name+' — '+p.played+' partidas | V '+p.wins+' E '+p.draws+' D '+p.losses).join('\\n')||'Sem dados de jogadores.';$('analysisYears').textContent=(d.years||[]).map(y=>y.year+': '+y.games).join('\\n')||'Sem datas disponíveis.';$('analysisLongest').textContent=(d.longest_games||[]).map(g=>g.white+' × '+g.black+' | '+g.result+' | '+g.date+' | '+g.plies+' meio-lances').join('\\n')||'Sem partidas.';$('status').textContent='Análise estatística concluída. Os filtros continuam sendo aplicados somente ao preparar o dataset.'}
-async function prepare(){$('status').textContent='Solicitando preparação do dataset...';$('operationStatus').textContent='Preparação iniciando...';$('operationBar').style.width='0%';try{const r=await fetch('/api/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:$('source').value,filters:filters()})});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=d.message;pollProgress()}catch(e){$('status').textContent='Erro: '+e.message}}
+async function prepare(){$('status').textContent='Solicitando preparação do dataset...';$('operationStatus').textContent='Preparação iniciando...';$('operationBar').style.width='0%';try{const r=await fetch('/api/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:$('source').value})});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=d.message;pollProgress()}catch(e){$('status').textContent='Erro: '+e.message}}
 async function pollProgress(){try{const r=await fetch('/api/progress');const d=await r.json();$('operationStatus').textContent=d.message||d.state||'Aguardando';$('operationBar').style.width=(d.percent||0)+'%';$('operationDetails').textContent='Arquivos: '+(d.file_number||0)+'/'+(d.files_total||0)+' · Partidas lidas: '+(d.games_read||0)+' · Importadas: '+(d.games_imported||0)+' · Posições: '+(d.positions||0)+' · '+(d.percent||0)+'%';if(d.state==='running')setTimeout(pollProgress,700);else if(d.state==='completed'){$('status').textContent='Dataset concluído.\n'+JSON.stringify(d.manifest||d,null,2);analyzeRefresh()}else if(d.state==='error')$('status').textContent='Falha na preparação: '+d.error}catch(e){$('operationStatus').textContent='Não foi possível consultar progresso: '+e.message}}
 async function analyzeRefresh(){try{const r=await fetch('/api/manifest');const d=await r.json();$('status').textContent='Dataset pronto!\n'+JSON.stringify(d,null,2)}catch(e){}}
 async function train(){try{const r=await fetch('/api/train',{method:'POST'});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=d.message;setTimeout(status,1500)}catch(e){$('status').textContent='Erro: '+e.message}}
@@ -779,7 +753,7 @@ def create_app():
             def worker():
                 try:
                     write_operation_status(state="running",phase="starting",percent=0,message="Iniciando leitura dos PGNs",file_number=0,files_total=0,games_read=0,games_imported=0,positions=0)
-                    manifest=prepare_dataset(source,payload.get("filters") or {},progress=write_operation_status)
+                    manifest=prepare_dataset(source,{},progress=write_operation_status)
                     write_operation_status(state="completed",phase="completed",percent=100,message="Dataset preparado com sucesso",manifest=manifest,positions=sum(v["positions"] for v in manifest["split"].values()),games_read=manifest["games_read"],games_imported=manifest["games_imported"],files_total=manifest["files"])
                 except Exception as exc:
                     write_operation_status(state="error",phase="error",message="Erro durante a preparação",error=str(exc))
