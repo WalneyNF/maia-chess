@@ -305,16 +305,12 @@ class UCIEngine:
             self.accuracy = payload.get("best_validation_accuracy", "?")
             self.model = model
 
-    def cancel_search(self, send_fallback: bool = False) -> None:
+    def cancel_search(self) -> None:
         with self.lock:
-            if self.active_stop is None:
-                return
-            fallback = self.active_fallback
-            self.active_stop.set()
-            self.active_stop = None
-            self.active_id += 1
-        if send_fallback:
-            self.out("bestmove " + fallback)
+            if self.active_stop is not None:
+                self.active_stop.set()
+                self.active_stop = None
+                self.active_id += 1
 
     def choose_move(self, board: chess.Board) -> tuple[chess.Move, float]:
         self.load_model()
@@ -428,7 +424,7 @@ class UCIEngine:
         command, tokens = parts[0].lower(), parts[1:]
 
         if command == "uci":
-            self.out("id name WMK Kasparov Policy CNN")
+            self.out("id name WMK Kasparov Academy Search")
             self.out("id author Walney Moreira Klein")
             self.out("option name Threads type spin default 2 min 1 max 16")
             self.out("option name Hash type spin default 64 min 1 max 2048")
@@ -455,7 +451,9 @@ class UCIEngine:
         elif command == "go":
             self.start_search(tokens)
         elif command == "stop":
-            self.cancel_search(send_fallback=True)
+            with self.lock:
+                if self.active_stop is not None:
+                    self.active_stop.set()
         elif command == "ponderhit":
             # Ponder não é implementado; o comando é aceito sem encerrar o motor.
             pass
