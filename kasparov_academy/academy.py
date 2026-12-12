@@ -191,7 +191,19 @@ def inspect_collection(source: Path, filters: dict[str, Any] | None = None, prog
                     if result == "1-0": opening["white_wins"] += 1
                     elif result == "0-1": opening["black_wins"] += 1
                     elif result == "1/2-1/2": opening["draws"] += 1
-                    ply_count = sum(1 for _ in game.mainline_moves())
+                    board = game.board()
+                    ply_count = 0
+                    illegal_line = False
+                    for move in game.mainline_moves():
+                        if move not in board.legal_moves:
+                            illegal_line = True
+                            break
+                        board.push(move)
+                        ply_count += 1
+                    if illegal_line:
+                        invalid_games += 1
+                        errors.append(f"{file_path.name}: partida {total_games} contém sequência de lances ilegal")
+                        continue
                     lengths.append(ply_count)
                     positions += ply_count
                     if game_matches(headers, filters, ply_count):
