@@ -478,8 +478,28 @@ button.secondary{background:var(--panel2);color:var(--text);border:1px solid var
 <div class="actions"><button onclick="train()">Iniciar treinamento · 20 épocas</button><button class="secondary" onclick="status()">Atualizar status</button></div>
 <div class="status section" id="status">Aguardando. Prepare o dataset antes de treinar.</div>
 </section>
+
 <section class="card section">
-<h2>4. Aprenda o pipeline</h2>
+<h2>4. Advanced Neural Training Studio</h2>
+<p class="small">Acompanhe os experimentos registrados no SQLite. Os gráficos usam métricas reais produzidas pelo treinamento.</p>
+<div class="actions"><button class="secondary" onclick="refreshLab()">Atualizar laboratório</button><select id="experimentSelect" onchange="loadExperiment()" style="background:#10101a;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px;min-width:240px"><option value="">Selecione um experimento</option></select></div>
+<div class="grid section">
+<div class="card"><div class="label">Experimento</div><div class="metric" id="labId" style="font-size:18px">—</div></div>
+<div class="card"><div class="label">Melhor época</div><div class="metric" id="labBest">—</div></div>
+<div class="card"><div class="label">Parâmetros</div><div class="metric" id="labParams">—</div></div>
+</div>
+<div class="grid section">
+<div class="card"><h2>Loss por época</h2><canvas id="lossChart" width="520" height="220" style="width:100%;height:220px"></canvas><div class="small">Treino menor é esperado. Validação crescente pode indicar sobreajuste.</div></div>
+<div class="card"><h2>Acurácia por época</h2><canvas id="accuracyChart" width="520" height="220" style="width:100%;height:220px"></canvas><div class="small">Acurácia mede correspondência exata do lance previsto; não é Elo.</div></div>
+</div>
+<div class="grid section">
+<div class="card"><h2>Diagnóstico automático</h2><div id="labDiagnosis" class="small">Selecione um experimento.</div></div>
+<div class="card"><h2>Configuração reproduzível</h2><pre id="labConfig" class="small" style="white-space:pre-wrap;overflow-wrap:anywhere">—</pre></div>
+</div>
+<div class="card section"><h2>Anatomia da rede · estatísticas reais por camada</h2><div id="layerStats" class="small">Selecione um experimento para examinar os pesos e gradientes registrados.</div></div>
+</section>
+<section class="card section">
+<h2>5. Aprenda o pipeline</h2>
 <div class="small">
 <b>PGN → filtro de jogador → FEN + lance UCI → tensores 18×8×8 → CNN → checkpoint PyTorch.</b><br>
 O modelo aprende imitação de lances, não avaliação de posições nem Elo. O checkpoint gerado é experimental e não é compatível diretamente com LC0. O pipeline Maia original continua separado.
@@ -494,7 +514,31 @@ async function prepare(){ $('status').textContent='Preparando os arquivos JSONL.
 async function train(){try{const r=await fetch('/api/train',{method:'POST'});const d=await r.json();if(!r.ok)throw Error(d.error);$('status').textContent=d.message;setTimeout(status,1500)}catch(e){$('status').textContent='Erro: '+e.message}}
 async function status(){try{const r=await fetch('/api/status');const d=await r.json();$('status').textContent=JSON.stringify(d,null,2)}catch(e){$('status').textContent=e.message}}
 async function showManifest(){try{const r=await fetch('/api/manifest');const d=await r.json();$('status').textContent=JSON.stringify(d,null,2)}catch(e){$('status').textContent=e.message}}
-status();
+function drawLines(canvasId, history, keys, labels, maxOverride){
+ const canvas=$(canvasId),ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height;
+ ctx.clearRect(0,0,w,h);ctx.font='12px Segoe UI';ctx.fillStyle='#aaaac0';
+ const vals=history.flatMap(p=>keys.map(k=>Number(p[k]||0))).filter(Number.isFinite);
+ const max=maxOverride||Math.max(1,...vals)*1.12,min=Math.min(0,...vals);
+ for(let i=0;i<=4;i++){const y=18+(h-48)*i/4;ctx.strokeStyle='#38384e';ctx.beginPath();ctx.moveTo(42,y);ctx.lineTo(w-12,y);ctx.stroke();ctx.fillText((max-(max-min)*i/4).toFixed(2),3,y+4)}
+ history.forEach((p,i)=>{const x=42+(w-58)*(history.length<2?0:i/(history.length-1));ctx.fillText(String(p.epoch),x-4,h-10)});
+ const strokes=['#9c83ff','#66d9e8','#70d6a1','#e7b65b'];
+ keys.forEach((key,k)=>{ctx.strokeStyle=strokes[k%strokes.length];ctx.lineWidth=2;ctx.beginPath();history.forEach((p,i)=>{const x=42+(w-58)*(history.length<2?0:i/(history.length-1));const v=Number(p[key]||0);const y=18+(h-48)*(max-v)/(max-min||1);if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y)});ctx.stroke();ctx.fillStyle=strokes[k%strokes.length];ctx.fillText(labels[k],48+k*150,12)});
+}
+async function refreshLab(){
+ try{const r=await fetch('/api/experiments');const rows=await r.json();const sel=$('experimentSelect'),current=sel.value;sel.innerHTML='<option value="">Selecione um experimento</option>'+rows.map(x=>'<option value="'+x.id+'">'+x.id+' · '+x.state+'</option>').join('');if(current&&rows.some(x=>x.id===current))sel.value=current;else if(rows.length)sel.value=rows[0].id;if(sel.value)await loadExperiment();}catch(e){$('labDiagnosis').textContent='Não foi possível carregar: '+e.message}
+}
+async function loadExperiment(){
+ const id=$('experimentSelect').value;if(!id)return;
+ try{const r=await fetch('/api/experiment/'+encodeURIComponent(id));const d=await r.json();if(!r.ok)throw Error(d.error);
+ const e=d.experiment,h=d.history;$('labId').textContent=e.id;$('labBest').textContent=e.best_epoch||'—';$('labParams').textContent=h.length?h[h.length-1].parameter_count.toLocaleString('pt-BR'):'—';
+ drawLines('lossChart',h,['train_loss','validation_loss'],['Treino','Validação']);
+ drawLines('accuracyChart',h,['train_accuracy','validation_accuracy'],['Treino','Validação'],1);
+ $('labDiagnosis').innerHTML=d.diagnostics.map(x=>'<p><b>'+x.level.toUpperCase()+' · '+x.code+'</b><br>'+x.message+'</p>').join('');
+ $('labConfig').textContent=JSON.stringify(e.config,null,2);
+ const last=h[h.length-1];$('layerStats').innerHTML=last?last.layer_stats.map(x=>'<div style="border-bottom:1px solid var(--line);padding:9px 0"><b>'+x.name+'</b> · '+x.parameters.toLocaleString('pt-BR')+' parâmetros<br>Forma: '+x.shape.join(' × ')+'<br>Peso — média: '+x.weight.mean.toFixed(5)+' · desvio: '+x.weight.std.toFixed(5)+' · mínimo: '+x.weight.min.toFixed(5)+' · máximo: '+x.weight.max.toFixed(5)+'<br>Gradiente — '+(x.gradient?'média absoluta: '+x.gradient.abs_mean.toFixed(7)+' · máximo: '+Math.max(Math.abs(x.gradient.min),Math.abs(x.gradient.max)).toFixed(7):'não disponível')+'</div>').join(''):'Ainda não há estatísticas por camada.';
+ }catch(e){$('labDiagnosis').textContent='Erro: '+e.message}
+}
+status();refreshLab();setInterval(()=>{status();refreshLab()},5000);
 </script></body></html>
 """
 
