@@ -455,7 +455,8 @@ class UCIEngine:
         self.mobility_weight = 2
         self.king_safety_weight = 12
         self.pawn_structure_weight = 10
-        self.search_depth = 8
+        # Limite alto: em buscas por tempo, o relógio UCI encerra a pesquisa.
+        self.search_depth = 64
         self.qdepth = 6
         self.use_neural_policy = True
         self.neural_policy_max_ply = 2
@@ -709,7 +710,7 @@ class UCIEngine:
             self.out("id author Walney Moreira Klein")
             self.out("option name Threads type spin default 2 min 1 max 16")
             self.out("option name Hash type spin default 64 min 1 max 2048")
-            self.out("option name Search Depth type spin default 8 min 1 max 64")
+            self.out("option name Search Depth type spin default 64 min 1 max 64")
             self.out("option name Quiescence Depth type spin default 6 min 0 max 16")
             self.out("option name Use Neural Policy type check default true")
             self.out("option name Neural Policy Max Ply type spin default 2 min 0 max 16")
