@@ -185,14 +185,14 @@ Esta entrega não implementa ainda Top-5, máscara de lances legais, avaliação
 
 ## Usar o checkpoint como jogador experimental (UCI)
 
-A versão `models/kasparov_policy.pt` pode ser carregada pelo adaptador `kasparov_uci.py`. Ele reconstrói exatamente a CNN usada no treino e escolhe somente entre lances legais.
+O adaptador `kasparov_uci.py` reconstrói a CNN original e utiliza sua Policy Head para ordenar lances legais dentro de uma busca Negamax/Alpha-Beta. A busca e as opções UCI estão documentadas na seção **WMK Kasparov Academy Search — UCI profissional experimental**, no final deste README.
 
 1. Preserve o checkpoint existente em `models\\kasparov_policy.pt`.
-2. Execute `run_kasparov_uci.bat` para iniciar o processo UCI no terminal.
-3. No Arena, configure o programa como `.venv\\Scripts\\python.exe`, os parâmetros como `kasparov_uci.py --weights models\\kasparov_policy.pt --threads 2` e o diretório de trabalho como `kasparov_academy`.
-4. O motor responde a `uci`, `isready`, `position` e `go`.
+2. Execute `run_kasparov_uci.bat` ou cadastre o Python do ambiente virtual no Arena.
+3. No Arena, use `.venv\\Scripts\\python.exe`, os parâmetros `-u kasparov_uci.py --weights models\\kasparov_policy.pt --threads 2` e a pasta `kasparov_academy` como diretório de trabalho.
+4. Valide a instalação com `test_kasparov_uci.py` antes de iniciar partidas.
 
-**Limitações:** é uma política de um passo, sem busca e sem rede de valor. O alvo atual codifica origem/destino, mas não o tipo da peça promovida. Em promoções, o adaptador prefere dama. É um protótipo de inferência, não um motor competitivo.
+**Limitações:** a rede continua sendo uma Policy Head sem Value Head. A avaliação das folhas é heurística; portanto, o motor é experimental e sua força precisa ser medida em torneios controlados. O alvo neural atual codifica origem/destino e não distingue os tipos de promoção.
 
 ### Como melhorar cientificamente
 
