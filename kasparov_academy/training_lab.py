@@ -118,16 +118,26 @@ def collect_model_stats(model: Any) -> dict[str, Any]:
     """Collect compact, real per-layer parameter and gradient statistics."""
     layers: list[dict[str, Any]] = []
     total_parameters = 0
-    gradient_squares = 0.0
+    gradient_norm_squared = 0.0
     gradient_max = 0.0
-    weight_values: list[dict[str, Any]] = []
+    weight_sum = 0.0
+    weight_squared_sum = 0.0
+    weight_count = 0
+    weight_min = float("inf")
+    weight_max = float("-inf")
     for name, parameter in model.named_parameters():
         count = int(parameter.numel())
         total_parameters += count
         stats = _tensor_stats(parameter)
+        weight_sum += float(parameter.detach().float().sum().item())
+        weight_squared_sum += float((parameter.detach().float() ** 2).sum().item())
+        weight_count += count
+        weight_min = min(weight_min, stats["min"])
+        weight_max = max(weight_max, stats["max"])
         grad = _tensor_stats(parameter.grad) if parameter.grad is not None else None
-        if grad:
-            gradient_squares += grad["abs_mean"] ** 2 * grad["count"]
+        if parameter.grad is not None:
+            grad_tensor = parameter.grad.detach().float()
+            gradient_norm_squared += float(torch_norm(grad_tensor) ** 2)
             gradient_max = max(gradient_max, abs(grad["max"]), abs(grad["min"]))
         layers.append({
             "name": name,
@@ -136,21 +146,23 @@ def collect_model_stats(model: Any) -> dict[str, Any]:
             "weight": stats,
             "gradient": grad,
         })
-        weight_values.append(stats)
-    all_means = [x["mean"] for x in weight_values if x.get("count")]
-    all_stds = [x["std"] for x in weight_values if x.get("count")]
-    all_mins = [x["min"] for x in weight_values if x.get("count")]
-    all_maxs = [x["max"] for x in weight_values if x.get("count")]
+    mean = weight_sum / weight_count if weight_count else None
+    variance = max(0.0, weight_squared_sum / weight_count - mean * mean) if weight_count else None
     return {
         "parameter_count": total_parameters,
-        "gradient_norm": math.sqrt(gradient_squares) if gradient_squares else None,
-        "gradient_max": gradient_max if gradient_squares else None,
-        "weight_mean": statistics.mean(all_means) if all_means else None,
-        "weight_std": statistics.mean(all_stds) if all_stds else None,
-        "weight_min": min(all_mins) if all_mins else None,
-        "weight_max": max(all_maxs) if all_maxs else None,
+        "gradient_norm": math.sqrt(gradient_norm_squared) if gradient_norm_squared else None,
+        "gradient_max": gradient_max if gradient_norm_squared else None,
+        "weight_mean": mean,
+        "weight_std": math.sqrt(variance) if variance is not None else None,
+        "weight_min": weight_min if weight_count else None,
+        "weight_max": weight_max if weight_count else None,
         "layers": layers,
     }
+
+
+def torch_norm(tensor: Any) -> float:
+    """Return the true L2 norm without importing torch at module load time."""
+    return float(tensor.norm(p=2).item())
 
 
 def record_epoch(db_path: Path, experiment_id: str, row: dict[str, Any],
