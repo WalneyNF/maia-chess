@@ -1,0 +1,24 @@
+name: Kasparov Academy checks
+
+on:
+  push:
+    branches:
+      - feature/advanced-neural-training-studio
+  pull_request:
+    paths:
+      - "kasparov_academy/**"
+      - "tests/test_training_lab.py"
+      - ".github/workflows/kasparov-academy-check.yml"
+
+jobs:
+  python-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile academy modules
+        run: python -m py_compile kasparov_academy/academy.py kasparov_academy/training_lab.py
+      - name: Test experiment storage and diagnostics
+        run: python -m unittest discover -s tests -p "test_training_lab.py" -v
