@@ -197,10 +197,35 @@ class Searcher:
                     )
                 score -= sign * pressure * self.engine.king_safety_weight
         if self.engine.use_mobility:
-            other=board.copy(stack=False)
-            other.turn=not board.turn
-            mobility=len(board.legal_moves)-len(other.legal_moves)
-            score += (mobility if board.turn==chess.WHITE else -mobility)*self.engine.mobility_weight
+            # Mobilidade estática por ataques das peças. Não invertemos
+            # board.turn nem consultamos LegalMoveGenerator: trocar apenas
+            # o lado a jogar cria estados artificiais (especialmente em
+            # xeque e en passant) e pode quebrar a avaliação no Arena.
+            white_mobility = 0
+            black_mobility = 0
+            for color in (chess.WHITE, chess.BLACK):
+                own_occupancy = board.occupied_co[color]
+                mobility = 0
+                for square in board.pieces(chess.PAWN, color):
+                    mobility += len(
+                        board.attacks(square) & ~own_occupancy
+                    )
+                for piece_type in (
+                    chess.KNIGHT, chess.BISHOP, chess.ROOK,
+                    chess.QUEEN, chess.KING
+                ):
+                    for square in board.pieces(piece_type, color):
+                        mobility += len(
+                            board.attacks(square) & ~own_occupancy
+                        )
+                if color == chess.WHITE:
+                    white_mobility = mobility
+                else:
+                    black_mobility = mobility
+            score += (
+                (white_mobility - black_mobility)
+                * self.engine.mobility_weight
+            )
         return score if board.turn == chess.WHITE else -score
 
     def terminal(self, board, ply):
