@@ -317,7 +317,7 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None, progres
                         # tenta localizar o próximo cabeçalho antes de considerar EOF.
                         if recover_next_pgn_game(handle):
                             invalid_games += 1
-                            errors.append(f"{file_path.name}: trecho inválido entre partidas; leitura retomada no próximo Event")
+                            write_operation_status({"phase":"recovering","current_file":file_path.name,"message":"Trecho inválido entre partidas; leitura retomada no próximo Event"})
                             continue
                         break
                     index += 1
