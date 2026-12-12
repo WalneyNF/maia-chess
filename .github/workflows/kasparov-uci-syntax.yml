@@ -4,6 +4,7 @@ on:
     branches: [ feature/kasparov-real-search-uci ]
     paths:
       - 'kasparov_academy/kasparov_uci.py'
+      - 'kasparov_academy/test_kasparov_uci.py'
       - '.github/workflows/kasparov-uci-syntax.yml'
   pull_request:
     paths:
@@ -18,4 +19,4 @@ jobs:
         with:
           python-version: '3.11'
       - name: Compile UCI source
-        run: python -m py_compile kasparov_academy/kasparov_uci.py
+        run: python -m py_compile kasparov_academy/kasparov_uci.py kasparov_academy/test_kasparov_uci.py
