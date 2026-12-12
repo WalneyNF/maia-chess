@@ -333,7 +333,7 @@ def train_model(epochs: int = 20, batch_size: int = 64, threads: int = 2, learni
         "validation_positions": len(val_records),
     }
     experiment_id = training_lab.start_experiment(
-        EXPERIMENT_DB, experiment_config, DATASET_DIR / "manifest.json"
+        EXPERIMENT_DB, experiment_config, DATASET_DIR
     )
     status = {"state": "running", "epoch": 0, "epochs": epochs,
               "experiment_id": experiment_id,
@@ -603,6 +603,13 @@ def create_app():
     @app.get("/api/experiments")
     def api_experiments():
         return jsonify(training_lab.list_experiments(EXPERIMENT_DB))
+
+    @app.get("/api/compare")
+    def api_compare():
+        ids = [value for value in request.args.get("ids", "").split(",") if value]
+        if not ids or len(ids) > 10:
+            return jsonify({"error": "Informe de 1 a 10 IDs de experimento."}), 400
+        return jsonify(training_lab.compare_experiments(EXPERIMENT_DB, ids))
 
     @app.get("/api/experiment/<experiment_id>")
     def api_experiment(experiment_id: str):
