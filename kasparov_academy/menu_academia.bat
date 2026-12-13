@@ -18,11 +18,11 @@ echo [8] Abrir Analise da colecao
 echo.
 choice /c 12345678 /n /m "Escolha uma opcao: "
 if errorlevel 8 (
-  start "" "http://127.0.0.1:8765/analise"
+  call abrir_pagina.bat /analise
   goto :menu
 )
 if errorlevel 7 (
-  start "" "http://127.0.0.1:8765/leitor-pgn"
+  call abrir_pagina.bat /leitor-pgn
   goto :menu
 )
 if errorlevel 6 goto :end
