@@ -625,7 +625,7 @@ button.secondary{background:var(--panel2);color:var(--text);border:1px solid var
 <div class="card"><div class="label">Partidas encontradas</div><div class="metric" id="games">—</div></div>
 <div class="card"><div class="label">Posições / lances importáveis</div><div class="metric" id="positions">—</div></div>
 </section>
-<section class="card section">
+<section class="card section" id="analise">
 <h2>Análise estatística da coleção</h2>
 <div class="status" id="analysisStatus">Aguardando análise. Esta etapa apenas lê os PGNs e não interfere no treinamento.</div>
 <div style="height:10px;background:#10101a;border:1px solid var(--line);border-radius:20px;overflow:hidden;margin:10px 0"><div id="analysisBar" style="height:100%;width:0;background:linear-gradient(90deg,var(--purple),var(--cyan));transition:width .25s"></div></div>
@@ -749,6 +749,18 @@ def create_app():
         from flask import Response
         return Response(RAW_READER_HTML, mimetype="text/html; charset=utf-8")
 
+    @app.get("/analise")
+    def analysis_page():
+        from flask import Response
+        return Response(
+            '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">'
+            '<meta http-equiv="refresh" content="0;url=/#analise">'
+            '<title>WMK · Análise da coleção</title></head>'
+            '<body><script>location.replace("/#analise");</script>'
+            '<a href="/#analise">Abrir análise estatística</a></body></html>',
+            mimetype="text/html; charset=utf-8",
+        )
+
     @app.post("/api/raw-pgn-scan")
     def api_raw_pgn_scan():
         """Conta partidas pelos cabeçalhos PGN, sem parser chess e sem filtros."""
@@ -798,294 +810,6 @@ def create_app():
             "headers_without_event": headers_without_event,
             "files_detail": files_detail, "games": games
         })
-
-    @app.post("/api/browse")
-    def api_browse():
-        try:
-            import tkinter as tk
-            from tkinter import filedialog
-            root = tk.Tk()
-            root.withdraw()
-            root.attributes("-topmost", True)
-            selected = filedialog.askdirectory(title="Escolha a pasta que contém os arquivos PGN")
-            root.destroy()
-            return jsonify({"path": selected or ""})
-        except Exception as exc:
-            return jsonify({"error": f"Seletor de pasta indisponível: {exc}"}), 500
-
-    @app.post("/api/players")
-    def api_players():
-        payload = request.get_json(silent=True) or {}
-        source = Path(payload.get("source") or DEFAULT_SOURCE).expanduser()
-        files = pgn_files(source)
-        if not files:
-            return jsonify({"error": f"Nenhum PGN encontrado em {source}"}), 404
-        counts: dict[str, int] = {}
-        try:
-            for file_path in files:
-                with file_path.open("r", encoding="utf-8-sig", errors="replace") as handle:
-                    while True:
-                        headers = chess.pgn.read_headers(handle)
-                        if headers is None:
-                            break
-                        for name in (headers.get("White", "").strip(), headers.get("Black", "").strip()):
-                            if name and name not in ("?", "Unknown"):
-                                counts[name] = counts.get(name, 0) + 1
-            players = [{"name": name, "games": count} for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0].casefold()))]
-            return jsonify({"players": players, "count": len(players), "files": len(files)})
-        except Exception as exc:
-            return jsonify({"error": f"Falha ao ler jogadores dos PGNs: {exc}"}), 500
-
-    @app.post("/api/analyze")
-    def api_analyze():
-        global ANALYSIS_THREAD
-        payload = request.get_json(silent=True) or {}
-        source = Path(payload.get("source") or DEFAULT_SOURCE).expanduser()
-        with ANALYSIS_LOCK:
-            if ANALYSIS_THREAD is not None and ANALYSIS_THREAD.is_alive():
-                return jsonify({"error": "Já existe uma análise em andamento."}), 409
-            files = pgn_files(source)
-            if not files:
-                return jsonify({"error": f"Nenhum PGN encontrado em {source}"}), 404
-            def worker():
-                try:
-                    ensure_dirs()
-                    def update(data):
-                        temp = ANALYSIS_STATUS_FILE.with_suffix(".tmp")
-                        temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-                        temp.replace(ANALYSIS_STATUS_FILE)
-                    update({"state": "running", "phase": "starting", "percent": 0,
-                            "file_number": 0, "files_total": len(files), "games_read": 0,
-                            "invalid_games": 0, "message": "Iniciando análise estatística..."})
-                    result = inspect_collection(source, progress=update)
-                    update({"state": "completed", "phase": "completed", "percent": 100,
-                            "message": "Análise estatística concluída.", "result": result,
-                            "games_read": result["games"], "invalid_games": result["invalid_games"],
-                            "file_number": result["files"], "files_total": result["files"],
-                            "elapsed_seconds": result["elapsed_seconds"]})
-                except Exception as exc:
-                    update({"state": "error", "phase": "error", "message": "Erro durante a análise", "error": str(exc)})
-            ANALYSIS_THREAD = threading.Thread(target=worker, daemon=True)
-            ANALYSIS_THREAD.start()
-        return jsonify({"state": "running", "message": "Análise iniciada em segundo plano."}), 202
-
-    @app.get("/api/analyze-status")
-    def api_analyze_status():
-        if ANALYSIS_STATUS_FILE.exists():
-            try:
-                return jsonify(json.loads(ANALYSIS_STATUS_FILE.read_text(encoding="utf-8")))
-            except Exception:
-                pass
-        return jsonify({"state": "idle", "percent": 0, "message": "Nenhuma análise executada."})
-
-    @app.post("/api/prepare")
-    def api_prepare():
-        global PREPARE_THREAD
-        payload = request.get_json(silent=True) or {}
-        source = Path(payload.get("source") or DEFAULT_SOURCE).expanduser()
-        with OPERATION_LOCK:
-            if PREPARE_THREAD is not None and PREPARE_THREAD.is_alive():
-                return jsonify({"error":"Já existe uma preparação em andamento."}),409
-            def worker():
-                try:
-                    write_operation_status(state="running",phase="starting",percent=0,message="Iniciando leitura dos PGNs",file_number=0,files_total=0,games_read=0,games_imported=0,positions=0)
-                    manifest=prepare_dataset(source,{},progress=write_operation_status)
-                    write_operation_status(state="completed",phase="completed",percent=100,message="Dataset preparado com sucesso",manifest=manifest,positions=sum(v["positions"] for v in manifest["split"].values()),games_read=manifest["games_read"],games_imported=manifest["games_imported"],files_total=manifest["files"])
-                except Exception as exc:
-                    write_operation_status(state="error",phase="error",message="Erro durante a preparação",error=str(exc))
-            PREPARE_THREAD=threading.Thread(target=worker,daemon=True)
-            PREPARE_THREAD.start()
-        return jsonify({"state":"running","message":"Preparação iniciada. O progresso será atualizado automaticamente."}),202
-
-    @app.get("/api/progress")
-    def api_progress():
-        if OPERATION_STATUS_FILE.exists():
-            try:return jsonify(json.loads(OPERATION_STATUS_FILE.read_text(encoding="utf-8")))
-            except Exception:pass
-        return jsonify({"state":"idle","percent":0,"message":"Nenhuma preparação em andamento."})
-
-    @app.post("/api/train")
-    def api_train():
-        global TRAINING_PROCESS
-        with PROCESS_LOCK:
-            if TRAINING_PROCESS is not None and TRAINING_PROCESS.poll() is None:
-                return jsonify({"error": "Já existe um treinamento em execução."}), 409
-            if not (DATASET_DIR / "train.jsonl").exists():
-                return jsonify({"error": "Prepare o dataset antes de treinar."}), 400
-            log_path = RUNTIME_DIR / "training_console.log"
-            ensure_dirs()
-            log_handle = log_path.open("w", encoding="utf-8")
-            TRAINING_PROCESS = subprocess.Popen(
-                [sys.executable, str(Path(__file__).resolve()), "train", "--epochs", "20", "--batch-size", "64", "--threads", "2"],
-                cwd=str(ROOT), stdout=log_handle, stderr=subprocess.STDOUT,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            return jsonify({"message": f"Treinamento iniciado em CPU. PID: {TRAINING_PROCESS.pid}. Consulte Atualizar status."})
-
-    @app.get("/api/models")
-    def api_models():
-        ensure_dirs()
-        models = []
-        for path in sorted(MODEL_DIR.glob("*"), key=lambda item: item.stat().st_mtime, reverse=True):
-            if path.is_file() and path.suffix.lower() in (".pt", ".pth", ".ckpt"):
-                stat = path.stat()
-                models.append({
-                    "name": path.name,
-                    "size_mb": round(stat.st_size / (1024 * 1024), 2),
-                    "modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
-                })
-        return jsonify({"models": models})
-
-    @app.post("/api/purge")
-    def api_purge():
-        """Para o processo de treino e apaga todos os artefatos do experimento."""
-        global TRAINING_PROCESS
-        stopped = False
-        with PROCESS_LOCK:
-            process = TRAINING_PROCESS
-            if process is not None and process.poll() is None:
-                try:
-                    process.terminate()
-                    process.wait(timeout=8)
-                    stopped = True
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=8)
-                    stopped = True
-                except Exception as exc:
-                    return jsonify({"error": f"Não foi possível encerrar o treinamento: {exc}"}), 500
-            TRAINING_PROCESS = None
-
-        # Só remove artefatos depois de confirmar que o processo terminou,
-        # evitando que um checkpoint incompleto seja recriado durante a limpeza.
-        deleted_models = 0
-        if MODEL_DIR.exists():
-            for item in list(MODEL_DIR.iterdir()):
-                if item.is_file():
-                    item.unlink()
-                    deleted_models += 1
-                elif item.is_dir():
-                    shutil.rmtree(item)
-                    deleted_models += 1
-
-        deleted_experiment_files = 0
-        for folder in (DATASET_DIR, RUNTIME_DIR):
-            if folder.exists():
-                deleted_experiment_files += sum(1 for p in folder.rglob("*") if p.is_file())
-                shutil.rmtree(folder)
-            folder.mkdir(parents=True, exist_ok=True)
-
-        ensure_dirs()
-        STATUS_FILE.write_text(json.dumps({
-            "state": "idle", "overall_percent": 0,
-            "message": "Treinamento cancelado. Todos os modelos e dados do experimento foram apagados."
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
-        write_operation_status(state="idle", phase="idle", percent=0,
-                               message="Experimento limpo. Nenhuma preparação em andamento.",
-                               games_read=0, games_imported=0, positions=0)
-        ANALYSIS_STATUS_FILE.write_text(json.dumps({
-            "state": "idle", "percent": 0, "message": "Análise reiniciada após limpeza."
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
-        return jsonify({
-            "state": "purged", "training_stopped": stopped,
-            "models_deleted": deleted_models,
-            "experiment_files_deleted": deleted_experiment_files,
-            "message": "Limpeza concluída. Todos os checkpoints (inclusive incompletos), datasets, métricas e logs foram removidos. PGNs originais preservados."
-        })
-
-    @app.post("/api/reset")
-    def api_reset():
-        global TRAINING_PROCESS
-        payload = request.get_json(silent=True) or {}
-        delete_models = bool(payload.get("delete_models", False))
-        with PROCESS_LOCK:
-            if TRAINING_PROCESS is not None and TRAINING_PROCESS.poll() is None:
-                return jsonify({"error": "Não é possível limpar enquanto há treinamento em execução."}), 409
-        for folder in (DATASET_DIR, RUNTIME_DIR):
-            if folder.exists():
-                shutil.rmtree(folder)
-            folder.mkdir(parents=True, exist_ok=True)
-        if delete_models:
-            for path in MODEL_DIR.iterdir():
-                if path.is_file() and path.suffix.lower() in (".pt", ".pth", ".ckpt"):
-                    path.unlink()
-        return jsonify({
-            "state": "reset",
-            "models_deleted": delete_models,
-            "message": "Experimento limpo. PGNs originais preservados. " +
-                       ("Todos os checkpoints foram apagados." if delete_models else "Modelos existentes preservados.")
-        })
-
-    @app.get("/api/status")
-    def api_status():
-        if STATUS_FILE.exists():
-            try:
-                return jsonify(json.loads(STATUS_FILE.read_text(encoding="utf-8")))
-            except Exception:
-                pass
-        with PROCESS_LOCK:
-            running = TRAINING_PROCESS is not None and TRAINING_PROCESS.poll() is None
-        return jsonify({"state": "running" if running else "idle", "message": "Nenhum status de treinamento registrado."})
-
-    @app.get("/api/manifest")
-    def api_manifest():
-        path = DATASET_DIR / "manifest.json"
-        if not path.exists():
-            return jsonify({"error": "Manifesto ainda não existe. Prepare o dataset."}), 404
-        return jsonify(json.loads(path.read_text(encoding="utf-8")))
-
-    return app
-
-
-def main() -> int:
-    ensure_dirs()
-    parser = argparse.ArgumentParser(description="Maia Chess Kasparov Training Academy")
-    sub = parser.add_subparsers(dest="command", required=True)
-    p_analyze = sub.add_parser("analyze", help="Analisa a coleção PGN")
-    p_analyze.add_argument("--source", default=DEFAULT_SOURCE)
-    p_prepare = sub.add_parser("prepare", help="Importa todas as partidas PGN válidas, sem filtros")
-    p_prepare.add_argument("--source", default=DEFAULT_SOURCE)
-    p_train = sub.add_parser("train", help="Treina modelo de política em CPU")
-    p_train.add_argument("--epochs", type=int, default=20)
-    p_train.add_argument("--batch-size", type=int, default=64)
-    p_train.add_argument("--threads", type=int, default=2)
-    p_train.add_argument("--learning-rate", type=float, default=0.001)
-    p_serve = sub.add_parser("serve", help="Inicia a interface web local")
-    p_serve.add_argument("--host", default="127.0.0.1")
-    p_serve.add_argument("--port", type=int, default=8765)
-    args = parser.parse_args()
-
-    if args.command == "analyze":
-        result = inspect_collection(Path(args.source).expanduser())
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0 if result["files"] else 2
-    if args.command == "prepare":
-        result = prepare_dataset(Path(args.source).expanduser(), {})
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
-    if args.command == "train":
-        if args.epochs < 1 or args.batch_size < 1:
-            parser.error("epochs e batch-size precisam ser positivos")
-        result = train_model(args.epochs, args.batch_size, args.threads, args.learning_rate)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
-    if args.command == "serve":
-        app = create_app()
-        print(f"Academia Kasparov disponível em http://{args.host}:{args.port}", flush=True)
-        app.run(host=args.host, port=args.port, debug=False, threaded=True)
-        return 0
-    return 1
-
-
-if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except KeyboardInterrupt:
-        print("\nOperação interrompida pelo usuário.", file=sys.stderr)
-        raise SystemExit(130)
-    except Exception as exc:
-        print(f"ERRO: {exc}", file=sys.stderr)
-        raise SystemExit(1)
 
     @app.post("/api/browse")
     def api_browse():
