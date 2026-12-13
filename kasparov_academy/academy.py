@@ -69,22 +69,32 @@ def pgn_files(source: Path) -> list[Path]:
 
 
 def recover_next_pgn_game(handle, read_start: int | None = None) -> bool:
-    """Localiza o próximo cabeçalho Event sem retornar ao mesmo ponto e entrar em loop."""
-    first_line = True
+    """Recupera a leitura após erro sem ficar preso no mesmo cabeçalho."""
+    read_end = handle.tell()
+    consumed_only_whitespace = False
+    if read_start is not None:
+        try:
+            handle.seek(read_start)
+            consumed = handle.read(read_end - read_start)
+            consumed_only_whitespace = not consumed.strip()
+        finally:
+            handle.seek(read_end)
+
+    first_event = True
     while True:
         position = handle.tell()
         line = handle.readline()
         if not line:
             return False
         if re.match(r'^\s*\[Event\s+"', line, re.IGNORECASE):
-            # read_game pode retornar None sem avançar o cursor. Nesse caso,
-            # este Event é justamente a partida que falhou: pula-o e procura a próxima.
-            if first_line and read_start is not None and position == read_start:
-                first_line = False
+            # Se o parser só avançou por linhas em branco, este é o cabeçalho
+            # que causou o retorno None; pule-o para não repetir eternamente.
+            if first_event and consumed_only_whitespace:
+                first_event = False
                 continue
             handle.seek(position)
             return True
-        first_line = False
+        first_event = False
 
 
 def game_identifier(path: Path, index: int, headers: Any) -> str:
