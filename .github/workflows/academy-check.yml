@@ -1,0 +1,38 @@
+name: Kasparov Academy - Python checks
+
+on:
+  push:
+    branches:
+      - feature/kasparov-academy-windows
+    paths:
+      - "kasparov_academy/**"
+      - ".github/workflows/academy-check.yml"
+  pull_request:
+    paths:
+      - "kasparov_academy/**"
+      - ".github/workflows/academy-check.yml"
+
+jobs:
+  syntax-and-routes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install academy dependencies
+        run: python -m pip install -r kasparov_academy/requirements.txt
+      - name: Compile Python syntax
+        run: python -m py_compile kasparov_academy/academy.py
+      - name: Smoke test Flask routes
+        working-directory: kasparov_academy
+        run: |
+          python - <<'PY'
+          import academy
+          app = academy.create_app()
+          client = app.test_client()
+          for path in ("/", "/leitor-pgn", "/analise"):
+              response = client.get(path)
+              assert response.status_code == 200, (path, response.status_code)
+          print("OK: /, /leitor-pgn e /analise")
+          PY
