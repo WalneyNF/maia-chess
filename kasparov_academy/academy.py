@@ -760,7 +760,44 @@ def create_app():
         games = []
         files_detail = []
         headers_without_event = 0
-        tag_re = re.compile(r'^\s*\[(\w+)\s+"(.*)"\]\s*
+        tag_re = re.compile(r'^\s*\[(\w+)\s+"(.*)"\]\s*$')
+        for file_path in files:
+            file_count = 0
+            current = None
+            try:
+                with file_path.open("r", encoding="utf-8-sig", errors="replace") as handle:
+                    for line in handle:
+                        match = tag_re.match(line.rstrip("\r\n"))
+                        if not match:
+                            continue
+                        key, value = match.group(1), match.group(2)
+                        key = key.casefold()
+                        if key == "event":
+                            if current is not None:
+                                games.append(current)
+                                file_count += 1
+                            current = {
+                                "index": len(games) + 1,
+                                "file": str(file_path.relative_to(source)) if source.is_dir() else file_path.name,
+                                "event": value, "date": "", "white": "", "black": "", "result": ""
+                            }
+                        elif current is not None and key in ("date", "white", "black", "result"):
+                            current[key] = value
+                        elif key == "white" and current is None:
+                            headers_without_event += 1
+                if current is not None:
+                    games.append(current)
+                    file_count += 1
+            except OSError as exc:
+                return jsonify({"error": f"Falha ao ler {file_path}: {exc}"}), 500
+            files_detail.append({"file": str(file_path.relative_to(source)) if source.is_dir() else file_path.name, "games": file_count})
+        for index, game in enumerate(games, start=1):
+            game["index"] = index
+        return jsonify({
+            "files": len(files), "games_count": len(games),
+            "headers_without_event": headers_without_event,
+            "files_detail": files_detail, "games": games
+        })
 
     @app.post("/api/browse")
     def api_browse():
