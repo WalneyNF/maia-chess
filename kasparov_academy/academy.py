@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
@@ -66,6 +67,25 @@ def pgn_files(source: Path) -> list[Path]:
     if not source.exists() or not source.is_dir():
         return []
     return sorted(p for p in source.rglob("*") if p.is_file() and p.suffix.lower() == ".pgn")
+
+
+def iter_pgn_game_texts(handle):
+    """Divide o PGN por cada cabeçalho [Event], sem depender do parser de lances.
+
+    A fronteira de cada partida é a mesma usada pelo Leitor bruto. Assim,
+    um erro de SAN/lance em uma partida não impede a leitura das seguintes.
+    """
+    event_re = re.compile(r'^\\s*\\[Event\\s+"', re.IGNORECASE)
+    current = []
+    for line in handle:
+        if event_re.match(line):
+            if current:
+                yield "".join(current)
+            current = [line]
+        elif current:
+            current.append(line)
+    if current:
+        yield "".join(current)
 
 
 def recover_next_pgn_game(handle, read_start: int | None = None) -> bool:
@@ -156,7 +176,7 @@ def game_matches(headers: Any, filters: dict[str, Any] | None, ply_count: int | 
 
 
 def inspect_collection(source: Path, filters: dict[str, Any] | None = None, progress=None) -> dict[str, Any]:
-    """Gera estatísticas descritivas da coleção PGN, sem alterar os arquivos."""
+    """Analisa todas as partidas delimitadas por [Event], sem filtros."""
     files = pgn_files(source)
     if not files:
         raise FileNotFoundError(f"Nenhum arquivo .pgn encontrado em: {source}")
@@ -188,26 +208,26 @@ def inspect_collection(source: Path, filters: dict[str, Any] | None = None, prog
         try:
             file_size = max(0, file_path.stat().st_size)
             with file_path.open("r", encoding="utf-8-sig", errors="replace") as handle:
-                while True:
-                    read_start = handle.tell()
+                for raw_game in iter_pgn_game_texts(handle):
+                    total_games += 1
+                    matched_games += 1  # A análise não aplica filtros.
                     try:
-                        game = chess.pgn.read_game(handle)
+                        game = chess.pgn.read_game(io.StringIO(raw_game))
                     except Exception as exc:
                         invalid_games += 1
-                        errors.append(f"{file_path.name}: erro de leitura; tentando recuperar próxima partida: {exc}")
-                        if not recover_next_pgn_game(handle, read_start):
-                            break
+                        if len(errors) < 20:
+                            errors.append(f"{file_path.name}: partida {total_games}: {exc}")
                         continue
                     if game is None:
-                        # read_game pode retornar None ao encontrar lixo entre partidas;
-                        # tenta localizar o próximo cabeçalho antes de considerar EOF.
-                        if recover_next_pgn_game(handle, read_start):
-                            invalid_games += 1
-                            errors.append(f"{file_path.name}: trecho inválido entre partidas; leitura retomada no próximo Event")
-                            continue
-                        break
-                    total_games += 1
+                        invalid_games += 1
+                        if len(errors) < 20:
+                            errors.append(f"{file_path.name}: partida {total_games}: cabeçalho/PGN não reconhecido")
+                        continue
                     headers = game.headers
+                    if getattr(game, "errors", None):
+                        invalid_games += 1
+                        if len(errors) < 20:
+                            errors.append(f"{file_path.name}: partida {total_games}: {game.errors[0]}")
                     result = headers.get("Result", "*")
                     results[result if result in ("1-0", "0-1", "1/2-1/2", "*") else "other"] += 1
                     date = headers.get("Date", "")
@@ -247,12 +267,11 @@ def inspect_collection(source: Path, filters: dict[str, Any] | None = None, prog
                         ply_count += 1
                     if illegal_line:
                         invalid_games += 1
-                        errors.append(f"{file_path.name}: partida {total_games} contém sequência de lances ilegal")
+                        if len(errors) < 20:
+                            errors.append(f"{file_path.name}: partida {total_games} contém sequência de lances ilegal")
                         continue
                     lengths.append(ply_count)
                     positions += ply_count
-                    if game_matches(headers, filters, ply_count):
-                        matched_games += 1
                     if ply_count:
                         longest_games.append({"white": white, "black": black, "result": result, "date": date, "plies": ply_count, "event": headers.get("Event", "")})
                         longest_games.sort(key=lambda row: row["plies"], reverse=True)
@@ -318,31 +337,24 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None, progres
                 progress({"state":"running","phase":"file","percent":round((file_number-1)/len(files)*100,1),"current_file":file_path.name,"file_number":file_number,"files_total":len(files),"games_read":total_games,"games_imported":matched_games,"positions":sum(v["positions"] for v in counts.values()),"message":f"Lendo arquivo {file_number}/{len(files)}: {file_path.name}"})
             file_size = max(1, file_path.stat().st_size)
             with file_path.open("r", encoding="utf-8-sig", errors="replace") as handle:
-                index = 0
-                while True:
-                    read_start = handle.tell()
-                    try:
-                        game = chess.pgn.read_game(handle)
-                    except Exception as exc:
-                        invalid_games += 1
-                        write_operation_status({"phase":"recovering","current_file":file_path.name,"message":f"Erro de leitura; tentando recuperar a próxima partida: {exc}"})
-                        if not recover_next_pgn_game(handle, read_start):
-                            break
-                        continue
-                    if game is None:
-                        # read_game pode retornar None ao encontrar lixo entre partidas;
-                        # tenta localizar o próximo cabeçalho antes de considerar EOF.
-                        if recover_next_pgn_game(handle, read_start):
-                            invalid_games += 1
-                            write_operation_status({"phase":"recovering","current_file":file_path.name,"message":"Trecho inválido entre partidas; leitura retomada no próximo Event"})
-                            continue
-                        break
+                for raw_game in iter_pgn_game_texts(handle):
                     index += 1
                     total_games += 1
+                    try:
+                        game = chess.pgn.read_game(io.StringIO(raw_game))
+                    except Exception as exc:
+                        invalid_games += 1
+                        write_operation_status({"phase":"recovering","current_file":file_path.name,"message":f"Partida {index} não pôde ser interpretada: {exc}"})
+                        continue
+                    if game is None:
+                        invalid_games += 1
+                        continue
+                    if getattr(game, "errors", None):
+                        invalid_games += 1
+                        write_operation_status({"phase":"recovering","current_file":file_path.name,"message":f"Partida {index} contém erro de notação; ignorada no dataset."})
+                        continue
                     headers = game.headers
                     moves = list(game.mainline_moves())
-                    # Validar a partida inteira antes de gravar para não deixar
-                    # posições parciais de uma partida com lances ilegais.
                     validation_board = game.board()
                     illegal_line = False
                     for candidate in moves:
@@ -353,13 +365,9 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None, progres
                     if illegal_line:
                         invalid_games += 1
                         continue
-                    # Importação integral: nenhum filtro de jogador, resultado,
-                    # data ou quantidade de lances pode excluir partidas válidas.
                     matched_games += 1
                     if progress and (total_games % 10 == 0):
-                        try: file_offset = min(file_size, max(0, handle.tell()))
-                        except (OSError, ValueError): file_offset = 0
-                        percent = round(min(99.0, (bytes_before + file_offset) / total_bytes * 100), 1)
+                        percent = round(min(99.0, (bytes_before + min(file_size, handle.tell())) / total_bytes * 100), 1)
                         progress({"state":"running","phase":"games","percent":percent,"current_file":file_path.name,"file_number":file_number,"files_total":len(files),"games_read":total_games,"games_imported":matched_games,"positions":sum(v["positions"] for v in counts.values()),"message":f"Lendo {file_path.name}: {total_games} partidas analisadas, {matched_games} aceitas"})
                     game_id = game_identifier(file_path, index, headers)
                     split = split_for_game(game_id)
@@ -377,14 +385,12 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None, progres
                             "san": board.san(move),
                             "promotion": chess.piece_symbol(move.promotion) if move.promotion else None,
                         }
-                        handles[split].write(json.dumps(record, ensure_ascii=False) + "\n")
+                        handles[split].write(json.dumps(record, ensure_ascii=False) + "\\n")
                         counts[split]["positions"] += 1
                         counts[split]["games"].add(game_id)
                         board.push(move)
                         if progress and sum(v["positions"] for v in counts.values()) % 5000 == 0:
-                            try: file_offset = min(file_size, max(0, handle.tell()))
-                            except (OSError, ValueError): file_offset = 0
-                            percent = round(min(99.0, (bytes_before + file_offset) / total_bytes * 100), 1)
+                            percent = round(min(99.0, (bytes_before + min(file_size, handle.tell())) / total_bytes * 100), 1)
                             progress({"state":"running","phase":"positions","percent":percent,"current_file":file_path.name,"file_number":file_number,"files_total":len(files),"games_read":total_games,"games_imported":matched_games,"positions":sum(v["positions"] for v in counts.values()),"message":"Gerando posições e gravando dataset"})
             bytes_before += file_size
     finally:
