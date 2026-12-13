@@ -72,9 +72,41 @@ def pgn_files(source: Path) -> list[Path]:
 # ÚNICO leitor de partidas PGN: usado pelo Leitor bruto, pela análise e pela
 # preparação do dataset. A contagem não depende de filtros nem do parser SAN.
 def iter_raw_pgn_records(handle):
-    """Entrega cada partida delimitada por [Event] e seus cabeçalhos brutos."""
-    event_re = re.compile(r'^\s*\[Event\s+"', re.IGNORECASE)
-    tag_re = re.compile(r'^\s*\[(\w+)\s+"(.*)"\]\s*
+    """Leitor textual único: separa partidas por cabeçalho [Event] sem usar SAN."""
+    event_re = re.compile(r'^\\s*\\[Event\\b', re.IGNORECASE)
+    tag_re = re.compile(r'^\\s*\\[(\\w+)\\s+"(.*)"\\]\\s*$')
+    current_lines: list[str] = []
+    headers: dict[str, str] = {}
+
+    def emit():
+        if not current_lines:
+            return None
+        return "".join(current_lines), dict(headers)
+
+    for line in handle:
+        if event_re.match(line):
+            previous = emit()
+            if previous is not None:
+                yield previous
+            current_lines = [line]
+            headers = {}
+            match = tag_re.match(line.rstrip("\\r\\n"))
+            if match:
+                headers[match.group(1).casefold()] = match.group(2)
+            continue
+
+        if not current_lines:
+            # Ignora comentários/texto anterior ao primeiro cabeçalho [Event].
+            continue
+
+        current_lines.append(line)
+        match = tag_re.match(line.rstrip("\\r\\n"))
+        if match:
+            headers[match.group(1).casefold()] = match.group(2)
+
+    previous = emit()
+    if previous is not None:
+        yield previous
 
 def recover_next_pgn_game(handle, read_start: int | None = None) -> bool:
     """Localiza a próxima partida sem descartar um cabeçalho válido.
