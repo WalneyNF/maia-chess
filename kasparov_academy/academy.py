@@ -69,16 +69,14 @@ def pgn_files(source: Path) -> list[Path]:
 
 
 def recover_next_pgn_game(handle, read_start: int | None = None) -> bool:
-    """Recupera a leitura após erro sem ficar preso no mesmo cabeçalho."""
+    """Localiza a próxima partida sem descartar um cabeçalho válido.
+
+    python-chess pode consumir linhas em branco e retornar None antes de
+    encontrar o próximo cabeçalho. Nesse caso, o primeiro [Event] encontrado
+    é a próxima partida e NÃO deve ser pulado.
+    """
     read_end = handle.tell()
-    consumed_only_whitespace = False
-    if read_start is not None:
-        try:
-            handle.seek(read_start)
-            consumed = handle.read(read_end - read_start)
-            consumed_only_whitespace = not consumed.strip()
-        finally:
-            handle.seek(read_end)
+    consumed_nothing = read_start is not None and read_end == read_start
 
     first_event = True
     while True:
@@ -87,9 +85,9 @@ def recover_next_pgn_game(handle, read_start: int | None = None) -> bool:
         if not line:
             return False
         if re.match(r'^\s*\[Event\s+"', line, re.IGNORECASE):
-            # Se o parser só avançou por linhas em branco, este é o cabeçalho
-            # que causou o retorno None; pule-o para não repetir eternamente.
-            if first_event and consumed_only_whitespace:
+            # Só pula o mesmo cabeçalho quando o parser não avançou nenhum
+            # byte; se avançou (mesmo apenas espaços), este é o próximo jogo.
+            if first_event and consumed_nothing:
                 first_event = False
                 continue
             handle.seek(position)
