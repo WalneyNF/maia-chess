@@ -1121,28 +1121,6 @@ if __name__ == "__main__":
     except Exception as exc:
         print(f"ERRO: {exc}", file=sys.stderr)
         raise SystemExit(1)
-)
-    current = []
-
-    def emit(lines):
-        headers = {}
-        for raw_line in lines:
-            match = tag_re.match(raw_line.rstrip("\r\n"))
-            if match:
-                headers[match.group(1).casefold()] = match.group(2)
-        return "".join(lines), headers
-
-    for line in handle:
-        if event_re.match(line):
-            if current:
-                yield emit(current)
-            current = [line]
-        elif current:
-            current.append(line)
-    if current:
-        yield emit(current)
-
-
 def iter_pgn_game_texts(handle):
     """Compatibilidade: fornece o texto de cada partida pelo leitor único."""
     for raw_game, _headers in iter_raw_pgn_records(handle):
