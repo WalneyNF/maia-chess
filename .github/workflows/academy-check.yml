@@ -78,6 +78,8 @@ jobs:
               assert status.get("result") is None, status
               assert status["source"] == str(pgn), status
               release.set()
+              academy.ANALYSIS_THREAD.join(timeout=5)
+              assert not academy.ANALYSIS_THREAD.is_alive(), "análise de teste não terminou"
               academy.inspect_collection = original_inspect
 
           print("OK: rotas, contagem PGN e regressão de resultado antigo (175 partidas)")
