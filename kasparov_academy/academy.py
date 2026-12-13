@@ -869,24 +869,31 @@ def create_app():
             files = pgn_files(source)
             if not files:
                 return jsonify({"error": f"Nenhum PGN encontrado em {source}"}), 404
+            ensure_dirs()
+            def update(data):
+                temp = ANALYSIS_STATUS_FILE.with_suffix(".tmp")
+                temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                temp.replace(ANALYSIS_STATUS_FILE)
+            # Limpa o resultado anterior ANTES de iniciar a thread.
+            # Sem isso, o navegador pode consultar /api/analyze-status imediatamente,
+            # receber o JSON completed da análise antiga e encerrar o polling
+            # exibindo os números antigos (ex.: 175 partidas).
+            update({"state": "running", "phase": "starting", "percent": 0,
+                    "file_number": 0, "files_total": len(files), "games_read": 0,
+                    "invalid_games": 0, "source": str(source),
+                    "message": f"Iniciando nova análise de: {source}"})
             def worker():
                 try:
-                    ensure_dirs()
-                    def update(data):
-                        temp = ANALYSIS_STATUS_FILE.with_suffix(".tmp")
-                        temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-                        temp.replace(ANALYSIS_STATUS_FILE)
-                    update({"state": "running", "phase": "starting", "percent": 0,
-                            "file_number": 0, "files_total": len(files), "games_read": 0,
-                            "invalid_games": 0, "message": "Iniciando análise estatística..."})
                     result = inspect_collection(source, progress=update)
                     update({"state": "completed", "phase": "completed", "percent": 100,
                             "message": "Análise estatística concluída.", "result": result,
-                            "games_read": result["games"], "invalid_games": result["invalid_games"],
+                            "source": str(source), "games_read": result["games"],
+                            "invalid_games": result["invalid_games"],
                             "file_number": result["files"], "files_total": result["files"],
                             "elapsed_seconds": result["elapsed_seconds"]})
                 except Exception as exc:
-                    update({"state": "error", "phase": "error", "message": "Erro durante a análise", "error": str(exc)})
+                    update({"state": "error", "phase": "error", "message": "Erro durante a análise",
+                            "source": str(source), "error": str(exc)})
             ANALYSIS_THREAD = threading.Thread(target=worker, daemon=True)
             ANALYSIS_THREAD.start()
         return jsonify({"state": "running", "message": "Análise iniciada em segundo plano."}), 202
