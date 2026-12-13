@@ -1,4 +1,5 @@
 name: Kasparov Academy - Python checks
+# Validates syntax, routes and that every Event block is counted by collection analysis.
 
 on:
   push:
