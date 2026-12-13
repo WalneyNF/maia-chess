@@ -76,7 +76,7 @@ def iter_pgn_game_texts(handle):
     A fronteira de cada partida é a mesma usada pelo Leitor bruto. Assim,
     um erro de SAN/lance em uma partida não impede a leitura das seguintes.
     """
-    event_re = re.compile(r'^\\s*\\[Event\\s+"', re.IGNORECASE)
+    event_re = re.compile(r'^\s*\[Event\s+"', re.IGNORECASE)
     current = []
     for line in handle:
         if event_re.match(line):
