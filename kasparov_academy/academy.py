@@ -69,6 +69,7 @@ def pgn_files(source: Path) -> list[Path]:
     return sorted(p for p in source.rglob("*") if p.is_file() and p.suffix.lower() == ".pgn")
 
 
+# A análise e a preparação compartilham as mesmas fronteiras [Event] do leitor bruto.
 def iter_pgn_game_texts(handle):
     """Divide o PGN por cada cabeçalho [Event], sem depender do parser de lances.
 
