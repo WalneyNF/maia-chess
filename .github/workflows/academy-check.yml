@@ -1,0 +1,86 @@
+name: Kasparov Academy - Python checks
+# Validates syntax, routes and that every Event block is counted by collection analysis.
+
+on:
+  push:
+    branches:
+      - feature/kasparov-academy-windows
+    paths:
+      - "kasparov_academy/**"
+      - ".github/workflows/academy-check.yml"
+  pull_request:
+    paths:
+      - "kasparov_academy/**"
+      - ".github/workflows/academy-check.yml"
+
+jobs:
+  syntax-and-routes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install academy dependencies
+        run: python -m pip install -r kasparov_academy/requirements.txt
+      - name: Compile Python syntax
+        run: python -m py_compile kasparov_academy/academy.py
+      - name: Smoke test routes and complete PGN analysis
+        working-directory: kasparov_academy
+        run: |
+          python - <<'PY'
+          import tempfile
+          from pathlib import Path
+          import academy
+
+          app = academy.create_app()
+          client = app.test_client()
+          for path in ("/", "/leitor-pgn", "/analise"):
+              response = client.get(path)
+              assert response.status_code == 200, (path, response.status_code)
+
+          with tempfile.TemporaryDirectory() as temp:
+              pgn = Path(temp) / "multiple-games.pgn"
+              pgn.write_text(
+                  '[Event "Game 1"]\n[Site "Test"]\n[Date "2026.01.01"]\n[Round "1"]\n[White "A"]\n[Black "B"]\n[Result "1-0"]\n\n1. e4 e5 2. Nf3 Nc6 1-0\n\n'
+                  '[Event "Game 2"]\n[Site "Test"]\n[Date "2026.01.02"]\n[Round "2"]\n[White "C"]\n[Black "D"]\n[Result "0-1"]\n\n1. d4 d5 2. c4 e6 0-1\n\n'
+                  '[Event "Game 3"]\n[Site "Test"]\n[Date "2026.01.03"]\n[Round "3"]\n[White "E"]\n[Black "F"]\n[Result "1/2-1/2"]\n\n1. Nf3 d5 2. g3 Nf6 1/2-1/2\n',
+                  encoding="utf-8",
+              )
+              result = academy.inspect_collection(pgn)
+              assert result["games"] == 3, result
+              assert result["matched_games"] == 3, result
+              assert sum(result["results"].values()) == 3, result
+
+              # Regression: a nova análise não pode expor o JSON completed antigo.
+              import threading
+              status_file = Path(temp) / "analysis-status.json"
+              academy.ANALYSIS_STATUS_FILE = status_file
+              status_file.write_text(
+                  '{"state":"completed","result":{"games":175,"positions":15350}}',
+                  encoding="utf-8",
+              )
+              started = threading.Event()
+              release = threading.Event()
+              original_inspect = academy.inspect_collection
+
+              def slow_inspect(source, filters=None, progress=None):
+                  started.set()
+                  release.wait(timeout=5)
+                  return original_inspect(source, filters, progress)
+
+              academy.inspect_collection = slow_inspect
+              response = client.post("/api/analyze", json={"source": str(pgn)})
+              assert response.status_code == 202, response.get_json()
+              assert started.wait(timeout=2), "worker não iniciou"
+              status = client.get("/api/analyze-status").get_json()
+              assert status["state"] == "running", status
+              assert status.get("result") is None, status
+              assert status["source"] == str(pgn), status
+              release.set()
+              academy.ANALYSIS_THREAD.join(timeout=5)
+              assert not academy.ANALYSIS_THREAD.is_alive(), "análise de teste não terminou"
+              academy.inspect_collection = original_inspect
+
+          print("OK: rotas, contagem PGN e regressão de resultado antigo (175 partidas)")
+          PY
