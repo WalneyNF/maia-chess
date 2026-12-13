@@ -68,16 +68,23 @@ def pgn_files(source: Path) -> list[Path]:
     return sorted(p for p in source.rglob("*") if p.is_file() and p.suffix.lower() == ".pgn")
 
 
-def recover_next_pgn_game(handle) -> bool:
-    """Após erro de parsing, procura o próximo cabeçalho Event para retomar o arquivo."""
+def recover_next_pgn_game(handle, read_start: int | None = None) -> bool:
+    """Localiza o próximo cabeçalho Event sem retornar ao mesmo ponto e entrar em loop."""
+    first_line = True
     while True:
         position = handle.tell()
         line = handle.readline()
         if not line:
             return False
         if re.match(r'^\s*\[Event\s+"', line, re.IGNORECASE):
+            # read_game pode retornar None sem avançar o cursor. Nesse caso,
+            # este Event é justamente a partida que falhou: pula-o e procura a próxima.
+            if first_line and read_start is not None and position == read_start:
+                first_line = False
+                continue
             handle.seek(position)
             return True
+        first_line = False
 
 
 def game_identifier(path: Path, index: int, headers: Any) -> str:
@@ -174,18 +181,19 @@ def inspect_collection(source: Path, filters: dict[str, Any] | None = None, prog
             file_size = max(0, file_path.stat().st_size)
             with file_path.open("r", encoding="utf-8-sig", errors="replace") as handle:
                 while True:
+                    read_start = handle.tell()
                     try:
                         game = chess.pgn.read_game(handle)
                     except Exception as exc:
                         invalid_games += 1
                         errors.append(f"{file_path.name}: erro de leitura; tentando recuperar próxima partida: {exc}")
-                        if not recover_next_pgn_game(handle):
+                        if not recover_next_pgn_game(handle, read_start):
                             break
                         continue
                     if game is None:
                         # read_game pode retornar None ao encontrar lixo entre partidas;
                         # tenta localizar o próximo cabeçalho antes de considerar EOF.
-                        if recover_next_pgn_game(handle):
+                        if recover_next_pgn_game(handle, read_start):
                             invalid_games += 1
                             errors.append(f"{file_path.name}: trecho inválido entre partidas; leitura retomada no próximo Event")
                             continue
@@ -304,18 +312,19 @@ def prepare_dataset(source: Path, filters: dict[str, Any] | None = None, progres
             with file_path.open("r", encoding="utf-8-sig", errors="replace") as handle:
                 index = 0
                 while True:
+                    read_start = handle.tell()
                     try:
                         game = chess.pgn.read_game(handle)
                     except Exception as exc:
                         invalid_games += 1
                         write_operation_status({"phase":"recovering","current_file":file_path.name,"message":f"Erro de leitura; tentando recuperar a próxima partida: {exc}"})
-                        if not recover_next_pgn_game(handle):
+                        if not recover_next_pgn_game(handle, read_start):
                             break
                         continue
                     if game is None:
                         # read_game pode retornar None ao encontrar lixo entre partidas;
                         # tenta localizar o próximo cabeçalho antes de considerar EOF.
-                        if recover_next_pgn_game(handle):
+                        if recover_next_pgn_game(handle, read_start):
                             invalid_games += 1
                             write_operation_status({"phase":"recovering","current_file":file_path.name,"message":"Trecho inválido entre partidas; leitura retomada no próximo Event"})
                             continue
